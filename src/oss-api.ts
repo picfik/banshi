@@ -1,4 +1,4 @@
-import type { Analysis, CaseRecord, HandlingPath, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
+import type { Analysis, CaseRecord, HandlingPath, LibraryFile, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -20,11 +20,13 @@ type StoredAttachment = CaseRecord["steps"][number]["attachments"][number] & {
   extractedText?: string;
   localPath?: string;
 };
+type StoredLibraryFile = LibraryFile & { extractedText?: string; localPath?: string };
 type StoredCase = CaseRecord & { createdBy?: string };
 type StoredData = {
   version: 1;
   cases: StoredCase[];
   todos: TemporaryTodo[];
+  library: StoredLibraryFile[];
   audit: AuditEntry[];
   settings: { procurementModes: ProcurementMode[]; ai: AiPreferences };
   sync: { status: "success" | "failed" | "syncing" | "not_configured"; message: string; updatedAt: string | null };
@@ -102,6 +104,7 @@ function newData(): StoredData {
     version: 1,
     cases: [],
     todos: [],
+    library: [],
     audit: [],
     settings: { procurementModes: structuredClone(defaultModes), ai: getDefaultAiPreferences() },
     sync: { status: "syncing", message: "正在从 OSS 初始化数据", updatedAt: new Date().toISOString() },
@@ -144,6 +147,8 @@ async function ensureLoaded(): Promise<void> {
         if (!remote || remote.version !== 1 || !Array.isArray(remote.cases) || !Array.isArray(remote.audit)) {
           throw new Error("OSS 业务 JSON 结构无效；为避免覆盖数据，已停止加载");
         }
+        if (remote.library === undefined) remote.library = [];
+        if (!Array.isArray(remote.library)) throw new Error("OSS 文件库数据结构无效；为避免覆盖数据，已停止加载");
         remote.settings ??= {
           procurementModes: structuredClone(defaultModes),
           ai: getDefaultAiPreferences(),
@@ -247,6 +252,58 @@ function allStoredAttachments(record: StoredCase): StoredAttachment[] {
     ...(step.attachments as StoredAttachment[]),
     ...(step.procurementSteps ?? []).flatMap((procurementStep) => (procurementStep.attachments ?? []) as StoredAttachment[]),
   ]);
+}
+
+function allStoredFiles(): Array<StoredAttachment | StoredLibraryFile> {
+  return [...currentData().cases.flatMap(allStoredAttachments), ...currentData().library];
+}
+
+async function hashFileContent(content: unknown): Promise<string> {
+  let bytes: ArrayBuffer;
+  if (content instanceof Blob) {
+    bytes = await content.arrayBuffer();
+  } else if (content instanceof ArrayBuffer) {
+    bytes = content;
+  } else if (ArrayBuffer.isView(content)) {
+    const copy = new Uint8Array(content.byteLength);
+    copy.set(new Uint8Array(content.buffer, content.byteOffset, content.byteLength));
+    bytes = copy.buffer;
+  } else if (typeof content === "string") {
+    bytes = new TextEncoder().encode(content).buffer;
+  } else {
+    throw new Error("文件内容格式无法识别");
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return [...digest].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashStoredFile(file: StoredAttachment | StoredLibraryFile): Promise<string> {
+  if (file.contentHash) return file.contentHash;
+  try {
+    file.contentHash = await hashFileContent((await getOssClient().get(file.objectKey)).content);
+    return file.contentHash;
+  } catch (reason) {
+    throw new ApiError(
+      `无法校验已存文件内容，已停止上传以避免重复：${reason instanceof Error ? reason.message : String(reason)}`,
+      502,
+      "FILE_HASH_FAILED",
+    );
+  }
+}
+
+async function findStoredFile(contentHash: string, size: number): Promise<StoredAttachment | StoredLibraryFile | null> {
+  const seenKeys = new Set<string>();
+  for (const file of allStoredFiles()) {
+    if (file.size !== size || seenKeys.has(file.objectKey)) continue;
+    seenKeys.add(file.objectKey);
+    if (await hashStoredFile(file) === contentHash) return file;
+  }
+  return null;
+}
+
+function publicLibraryFile(file: StoredLibraryFile): LibraryFile {
+  const { extractedText: _text, localPath: _path, ...metadata } = file;
+  return metadata;
 }
 
 function currentStep(record: StoredCase): Step | null {
@@ -362,7 +419,16 @@ function validateModes(input: unknown): ProcurementMode[] {
 
 function search(query: string) {
   const term = query.toLocaleLowerCase();
-  const results: Array<{ caseId: string; caseTitle: string; stepId: string | null; stepTitle: string | null; field: string; snippet: string }> = [];
+  const results: Array<{
+    caseId: string | null;
+    libraryFileId?: string;
+    fileName?: string;
+    caseTitle: string;
+    stepId: string | null;
+    stepTitle: string | null;
+    field: string;
+    snippet: string;
+  }> = [];
   const add = (record: StoredCase, step: Step | null, field: string, value: unknown) => {
     if (typeof value !== "string" || !value) return;
     const index = value.toLocaleLowerCase().indexOf(term);
@@ -401,6 +467,29 @@ function search(query: string) {
           add(record, step, "采购步骤材料文本", attachment.extractedText);
         }
       }
+    }
+  }
+  for (const file of currentData().library) {
+    for (const [field, value] of [
+      ["文件库名称", file.filename],
+      ["文件库说明", file.description],
+      ["文件库内容", file.extractedText],
+    ] as const) {
+      if (typeof value !== "string" || !value) continue;
+      const index = value.toLocaleLowerCase().indexOf(term);
+      if (index < 0) continue;
+      const start = Math.max(0, index - 55);
+      const end = Math.min(value.length, index + term.length + 95);
+      results.push({
+        caseId: null,
+        libraryFileId: file.id,
+        fileName: file.filename,
+        caseTitle: "文件库",
+        stepId: null,
+        stepTitle: null,
+        field,
+        snippet: `${start ? "…" : ""}${value.slice(start, end)}${end < value.length ? "…" : ""}`,
+      });
     }
   }
   return results;
@@ -511,6 +600,169 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const results = search(query);
     return { query, total: results.length, results: results.slice(0, 100) };
   }
+  if (segments.join("/") === "api/library" && method === "GET") {
+    return {
+      files: [...currentData().library].sort((a, b) => a.filename.localeCompare(b.filename)).map(publicLibraryFile),
+      sync: currentData().sync,
+    };
+  }
+  if (segments.join("/") === "api/library" && method === "POST") {
+    if (!(options.body instanceof FormData)) error(400, "FILE_REQUIRED", "请选择要加入文件库的文件");
+    const file = options.body.get("file");
+    if (!(file instanceof File)) error(400, "FILE_REQUIRED", "请选择要加入文件库的文件");
+    if (!isSupportedAttachmentName(file.name)) error(400, "UNSUPPORTED_FILE_TYPE", "不支持此文件格式");
+    if (file.size > MAX_FILE_SIZE) error(400, "LIMIT_FILE_SIZE", "单个文件最大 100 MB");
+    const descriptionEntry = options.body.get("description");
+    if (descriptionEntry !== null && typeof descriptionEntry !== "string") {
+      error(400, "INVALID_DESCRIPTION", "文件说明格式无效");
+    }
+    const description = (descriptionEntry ?? "").trim();
+    if (description.length > 2000) error(400, "INVALID_DESCRIPTION", "文件说明不能超过 2000 个字符");
+    const filename = file.name.replace(/[^\p{L}\p{N}._ -]/gu, "_").slice(0, 120) || "attachment";
+    const contentHash = await hashFileContent(file);
+    const shared = await findStoredFile(contentHash, file.size);
+    if (shared && currentData().library.some((item) => item.objectKey === shared.objectKey)) {
+      const existing = currentData().library.find((item) => item.objectKey === shared.objectKey)!;
+      const auditLength = currentData().audit.length;
+      addAudit("library_file_duplicate_ignored", null, { fileId: existing.id, filename: existing.filename });
+      try {
+        const sync = await save();
+        return { file: publicLibraryFile(existing), reused: true, sync };
+      } catch (reason) {
+        currentData().audit.length = auditLength;
+        throw reason;
+      }
+    }
+
+    const objectKey = shared?.objectKey ?? getObjectKey(`attachments/content/${contentHash}`);
+    const contentType = shared?.contentType ?? (file.type || "application/octet-stream");
+    if (!shared) {
+      try {
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Cache-Control": "private, no-store",
+        };
+        if (contentType !== "application/pdf" && contentType !== "text/plain") {
+          headers["Content-Disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
+        }
+        if (file.size >= 5 * 1024 * 1024) {
+          await getOssClient().multipartUpload(objectKey, file, { headers });
+        } else {
+          await getOssClient().put(objectKey, file, { headers });
+        }
+      } catch (reason) {
+        throw new ApiError(`文件上传到 OSS 失败：${reason instanceof Error ? reason.message : String(reason)}`, 502, "OSS_LIBRARY_SYNC_FAILED");
+      }
+    }
+
+    const id = crypto.randomUUID();
+    const extractedText = shared?.extractedText ?? (
+      contentType.startsWith("text/") || /\.(txt|csv|tsv|md|html?|xml|json|rtf)$/i.test(filename)
+        ? (await file.slice(0, MAX_ATTACHMENT_TEXT_PREVIEW_CHARS * 4).text()).slice(0, MAX_ATTACHMENT_TEXT_PREVIEW_CHARS)
+        : ""
+    );
+    const libraryFile: StoredLibraryFile = {
+      id,
+      filename,
+      contentType,
+      size: file.size,
+      objectKey,
+      description,
+      contentHash,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      uploadedBy: ACTOR,
+      syncStatus: "success",
+      syncMessage: shared ? "已复用事项附件的文件内容" : "文件已同步到 OSS",
+      extractedText,
+    };
+    const duplicateNow = currentData().library.find((item) => item.contentHash === contentHash);
+    if (duplicateNow) {
+      const auditLength = currentData().audit.length;
+      addAudit("library_file_duplicate_ignored", null, { fileId: duplicateNow.id, filename: duplicateNow.filename });
+      try {
+        const sync = await save();
+        return { file: publicLibraryFile(duplicateNow), reused: true, sync };
+      } catch (reason) {
+        currentData().audit.length = auditLength;
+        throw reason;
+      }
+    }
+    const previousLibrary = currentData().library;
+    const auditLength = currentData().audit.length;
+    currentData().library = [...previousLibrary, libraryFile];
+    addAudit("library_file_added", null, { fileId: id, filename });
+    try {
+      const sync = await save();
+      return { file: publicLibraryFile(libraryFile), reused: false, sync };
+    } catch (reason) {
+      currentData().library = previousLibrary;
+      currentData().audit.length = auditLength;
+      if (!shared) {
+        try {
+          await getOssClient().delete(objectKey);
+        } catch (cleanupReason) {
+          throw new ApiError(
+            `文件库数据同步失败，且无法清理未登记的 OSS 文件：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`,
+            502,
+            "OSS_LIBRARY_CLEANUP_FAILED",
+          );
+        }
+      }
+      throw reason;
+    }
+  }
+  if (segments.length === 3 && segments[0] === "api" && segments[1] === "library" && method === "PATCH") {
+    const file = currentData().library.find((item) => item.id === segments[2]);
+    if (!file) error(404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    if (typeof body.filename !== "string" || !body.filename.trim() || body.filename.trim().length > 120 ||
+      !isSupportedAttachmentName(body.filename.trim())) {
+      error(400, "INVALID_FILENAME", "文件名称必填、不超过 120 个字符且扩展名必须受支持");
+    }
+    if (typeof body.description !== "string" || body.description.trim().length > 2000) {
+      error(400, "INVALID_DESCRIPTION", "文件说明不能超过 2000 个字符");
+    }
+    const previous = { filename: file.filename, description: file.description, updatedAt: file.updatedAt };
+    file.filename = body.filename.trim();
+    file.description = body.description.trim();
+    file.updatedAt = new Date().toISOString();
+    const auditLength = currentData().audit.length;
+    addAudit("library_file_updated", null, { fileId: file.id, filename: file.filename });
+    try {
+      const sync = await save();
+      return { file: publicLibraryFile(file), sync };
+    } catch (reason) {
+      Object.assign(file, previous);
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (segments.length === 3 && segments[0] === "api" && segments[1] === "library" && method === "DELETE") {
+    const file = currentData().library.find((item) => item.id === segments[2]);
+    if (!file) error(404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    const previousLibrary = currentData().library;
+    const auditLength = currentData().audit.length;
+    currentData().library = previousLibrary.filter((item) => item.id !== file.id);
+    const stillReferenced = allStoredFiles().some((item) => item.objectKey === file.objectKey);
+    addAudit("library_file_deleted", null, { fileId: file.id, filename: file.filename, preservedSharedContent: stillReferenced });
+    let sync: SyncStatus;
+    try {
+      sync = await save();
+    } catch (reason) {
+      currentData().library = previousLibrary;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+    let cleanupError: string | null = null;
+    if (!stillReferenced) {
+      try {
+        await getOssClient().delete(file.objectKey);
+      } catch (reason) {
+        cleanupError = reason instanceof Error ? reason.message : String(reason);
+      }
+    }
+    return { ok: true, preservedSharedContent: stillReferenced, cleanupError, sync };
+  }
   if (segments[0] !== "api" || segments[1] !== "cases") {
     if (method === "GET" && segments.join("/") === "api/settings/procurement") return { modes: currentData().settings.procurementModes };
     if (method === "PUT" && segments.join("/") === "api/settings/procurement") {
@@ -613,9 +865,10 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const removedIds = new Set(caseIds);
     const keys = [...new Set(records.flatMap((record) => allStoredAttachments(record).map((item) => item.objectKey)))];
     const remaining = currentData().cases.filter((record) => !removedIds.has(record.id));
-    const removableKeys = keys.filter((key) => !remaining.some((record) =>
-      allStoredAttachments(record).some((item) => item.objectKey === key),
-    ));
+    const removableKeys = keys.filter((key) =>
+      !remaining.some((record) => allStoredAttachments(record).some((item) => item.objectKey === key)) &&
+      !currentData().library.some((item) => item.objectKey === key),
+    );
     const previousCases = currentData().cases;
     const auditLength = currentData().audit.length;
     currentData().cases = remaining;
@@ -646,9 +899,12 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   if (segments.length === 3 && method === "DELETE") {
     const record = getCase(segments[2]);
     const keys = [...new Set(allStoredAttachments(record).map((item) => item.objectKey))];
-    const removableKeys = keys.filter((key) => !currentData().cases.some((other) =>
-      other.id !== record.id && allStoredAttachments(other).some((item) => item.objectKey === key),
-    ));
+    const removableKeys = keys.filter((key) =>
+      !currentData().cases.some((other) =>
+        other.id !== record.id && allStoredAttachments(other).some((item) => item.objectKey === key),
+      ) &&
+      !currentData().library.some((item) => item.objectKey === key),
+    );
     const previousCases = currentData().cases;
     const auditLength = currentData().audit.length;
     currentData().cases = previousCases.filter((item) => item.id !== record.id);
@@ -845,10 +1101,11 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!isSupportedAttachmentName(file.name)) error(400, "UNSUPPORTED_FILE_TYPE", "不支持此文件格式，请选择文档或压缩文件");
     if (file.size > MAX_FILE_SIZE) error(400, "LIMIT_FILE_SIZE", "单个文件最大 100 MB");
     const filename = file.name.replace(/[^\p{L}\p{N}._ -]/gu, "_").slice(0, 120) || "attachment";
-    const shared = currentData().cases.flatMap(allStoredAttachments)
-      .find((item) => item.filename === filename && item.size === file.size);
+    const contentHash = await hashFileContent(file);
+    const shared = await findStoredFile(contentHash, file.size);
     const id = crypto.randomUUID();
-    const key = shared?.objectKey ?? getObjectKey(`attachments/${record.id}/${id}`);
+    const key = shared?.objectKey ?? getObjectKey(`attachments/content/${contentHash}`);
+    const contentType = shared?.contentType ?? file.type ?? "application/octet-stream";
     if (!shared) {
       try {
         const client = getOssClient();
@@ -873,20 +1130,24 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const attachment: StoredAttachment = {
       id,
       filename,
-      contentType: file.type || "application/octet-stream",
+      contentType,
       size: file.size,
       objectKey: key,
+      contentHash,
       uploadedAt: new Date().toISOString(),
       uploadedBy: ACTOR,
       syncStatus: "success",
-      syncMessage: shared ? "已关联 OSS 中的同名同大小附件，未重复上传" : "附件已同步到 OSS",
+      syncMessage: shared ? "已复用相同内容，未重复上传" : "附件已同步到 OSS",
       extractedText: shared?.extractedText ?? (
         file.type === "text/plain"
           ? (await file.slice(0, MAX_ATTACHMENT_TEXT_PREVIEW_CHARS * 4).text()).slice(0, MAX_ATTACHMENT_TEXT_PREVIEW_CHARS)
           : ""
       ),
-      analysis: shared?.analysis ?? null,
+      analysis: shared && "analysis" in shared ? shared.analysis : null,
     };
+    const previousAttachments = [...attachmentOwner.attachments];
+    const previousUpdatedAt = record.updatedAt;
+    const auditLength = currentData().audit.length;
     attachmentOwner.attachments.push(attachment);
     updateRecord(record);
     addAudit("attachment_uploaded", record.id, {
@@ -894,7 +1155,26 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       ...(attachmentOwner !== step ? { procurementStepId: attachmentOwner.id } : {}),
       attachmentId: id,
     });
-    return { attachment, case: publicCase(record), sync: await save() };
+    try {
+      const sync = await save();
+      return { attachment, case: publicCase(record), sync };
+    } catch (reason) {
+      attachmentOwner.attachments = previousAttachments;
+      record.updatedAt = previousUpdatedAt;
+      currentData().audit.length = auditLength;
+      if (!shared) {
+        try {
+          await getOssClient().delete(key);
+        } catch (cleanupReason) {
+          throw new ApiError(
+            `事项附件数据同步失败，且无法清理未登记的 OSS 文件：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`,
+            502,
+            "OSS_ATTACHMENT_CLEANUP_FAILED",
+          );
+        }
+      }
+      throw reason;
+    }
   }
   if (resource === "steps" && segments.length === 7 && segments[5] === "attachments" && method === "DELETE") {
     const step = getStep(record, segments[4]);
@@ -907,7 +1187,10 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const referencedByOtherCase = currentData().cases.some((other) =>
       other.id !== record.id && allStoredAttachments(other).some((item) => item.objectKey === attachment.objectKey),
     );
-    if (referencedByOtherCase) error(409, "ATTACHMENT_SHARED", "该附件还关联其他事项，不能删除");
+    const referencedByLibrary = currentData().library.some((item) => item.objectKey === attachment.objectKey);
+    if (referencedByOtherCase || referencedByLibrary) {
+      error(409, "ATTACHMENT_SHARED", "该附件还被其他事项或文件库引用，不能删除");
+    }
     const sameCaseReferences = referenceCount - 1;
     const previousAttachments = attachmentOwner.attachments;
     const previousUpdatedAt = record.updatedAt;
@@ -968,7 +1251,7 @@ export function jsonBody(value: unknown): string {
 
 export async function getAttachmentUrl(
   objectKey: string,
-  options: { inline?: boolean } = {},
+  options: { inline?: boolean; filename?: string } = {},
 ): Promise<string> {
   await ensureLoaded();
   return signOssObject(objectKey, options);

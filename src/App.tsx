@@ -5,7 +5,7 @@ import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, analyzeAttachment, analyzeCaseAttachments, getDefaultAiPreferences, type AiPreferences } from "./ai";
-import type { Attachment, CaseRecord, HandlingPath, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import type { Attachment, CaseRecord, HandlingPath, LibraryFile, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -15,7 +15,9 @@ import {
 type CaseResponse = { case: CaseRecord; sync: SyncStatus };
 type CasesResponse = { cases: CaseRecord[]; sync: SyncStatus };
 type SearchResult = {
-  caseId: string;
+  caseId: string | null;
+  libraryFileId?: string;
+  fileName?: string;
   caseTitle: string;
   stepId: string | null;
   stepTitle: string | null;
@@ -115,7 +117,10 @@ function App() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<CaseRecord | null>(null);
   const [caseListPage, setCaseListPage] = useState(false);
+  const [libraryPage, setLibraryPage] = useState(false);
   const [caseListNotice, setCaseListNotice] = useState("");
+  const [libraryFiles, setLibraryFiles] = useState<LibraryFile[]>([]);
+  const [libraryNotice, setLibraryNotice] = useState("");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
   const [auditChecklistOpen, setAuditChecklistOpen] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{ targetId: string; message: string } | null>(null);
@@ -192,6 +197,8 @@ function App() {
       setConfig(cfg);
       const todoResult = await api<{ todos: TemporaryTodo[] }>("/api/todos");
       setTodos(todoResult.todos);
+      const libraryResult = await api<{ files: LibraryFile[] }>("/api/library");
+      setLibraryFiles(libraryResult.files);
       await refreshCases(null);
       setError("");
     } catch (reason) {
@@ -968,6 +975,16 @@ function App() {
   }
 
   async function openSearchResult(result: SearchResult) {
+    if (result.libraryFileId) {
+      const file = libraryFiles.find((item) => item.id === result.libraryFileId);
+      setLibraryPage(true);
+      setCaseListPage(false);
+      setSearchOpen(false);
+      if (file) await openAttachment(file);
+      else handleError(new Error("搜索到的文件已不在文件库中，请刷新后重试"));
+      return;
+    }
+    if (!result.caseId) return;
     const record = cases.find((item) => item.id === result.caseId);
     if (!record) return;
     await selectCase(record);
@@ -975,13 +992,13 @@ function App() {
     setSearchOpen(false);
   }
 
-  async function openAttachment(attachment: Attachment) {
+  async function openAttachment(attachment: Pick<Attachment, "filename" | "contentType" | "objectKey">) {
     const previewContentType = getInlinePreviewContentType(attachment.filename, attachment.contentType);
     if (previewContentType?.startsWith("image/")) {
       try {
         const [url, downloadUrl] = await Promise.all([
-          getAttachmentUrl(attachment.objectKey, { inline: true }),
-          getAttachmentUrl(attachment.objectKey),
+          getAttachmentUrl(attachment.objectKey, { inline: true, filename: attachment.filename }),
+          getAttachmentUrl(attachment.objectKey, { filename: attachment.filename }),
         ]);
         setImagePreviewError(false);
         setImagePreview({ filename: attachment.filename, url, downloadUrl });
@@ -995,12 +1012,92 @@ function App() {
     try {
       const url = await getAttachmentUrl(
         attachment.objectKey,
-        previewContentType ? { inline: true } : undefined,
+        previewContentType
+          ? { inline: true, filename: attachment.filename }
+          : { filename: attachment.filename },
       );
       if (previewWindow) previewWindow.location.href = url;
     } catch (reason) {
       previewWindow?.close();
       handleError(reason);
+    }
+  }
+
+  async function addLibraryFile(file: File, description: string) {
+    setBusy(true);
+    setError("");
+    setLibraryNotice("");
+    try {
+      const body = new FormData();
+      body.set("file", file);
+      body.set("description", description);
+      const result = await api<{ file: LibraryFile; reused: boolean; sync: SyncStatus }>("/api/library", {
+        method: "POST",
+        body,
+      });
+      setLibraryFiles((current) => [
+        ...current.filter((item) => item.id !== result.file.id),
+        result.file,
+      ].sort((a, b) => a.filename.localeCompare(b.filename)));
+      setSync(result.sync);
+      setLibraryNotice(result.reused
+        ? `“${result.file.filename}”内容已在文件库中，未重复添加。`
+        : result.file.syncMessage === "已复用事项附件的文件内容"
+          ? `已添加“${result.file.filename}”，并复用事项附件中的相同内容。`
+          : `已添加“${result.file.filename}”。`);
+    } catch (reason) {
+      handleError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateLibraryFile(file: LibraryFile, filename: string, description: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ file: LibraryFile; sync: SyncStatus }>(`/api/library/${file.id}`, {
+        method: "PATCH",
+        body: jsonBody({ filename, description }),
+      });
+      setLibraryFiles((current) => current.map((item) => item.id === file.id ? result.file : item)
+        .sort((a, b) => a.filename.localeCompare(b.filename)));
+      setSync(result.sync);
+      setLibraryNotice(`已保存“${result.file.filename}”的信息。`);
+    } catch (reason) {
+      handleError(reason);
+      throw reason;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteLibraryFile(file: LibraryFile) {
+    if (!window.confirm(`确定从文件库删除“${file.filename}”吗？如事项附件仍引用相同文件内容，附件文件会保留。`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{
+        preservedSharedContent: boolean;
+        cleanupError?: string | null;
+        cleanupErrors?: string[];
+        sync: SyncStatus;
+      }>(
+        `/api/library/${file.id}`,
+        { method: "DELETE" },
+      );
+      setLibraryFiles((current) => current.filter((item) => item.id !== file.id));
+      setSync(result.sync);
+      const cleanupError = result.cleanupError ?? result.cleanupErrors?.join("；") ?? "";
+      setLibraryNotice(cleanupError
+        ? `文件记录已删除，但文件清理失败：${cleanupError}`
+        : result.preservedSharedContent
+          ? `已删除“${file.filename}”的文件库记录；事项附件仍引用该内容，因此文件已保留。`
+          : `已删除“${file.filename}”。`);
+    } catch (reason) {
+      handleError(reason);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1095,29 +1192,33 @@ function App() {
         <div className="global-search-wrap">
           <form className="global-search" role="search" onSubmit={(event) => void searchGlobal(event)}>
             <span aria-hidden="true">⌕</span>
-            <input aria-label="全域搜索" placeholder="搜索事项、办理记录、采购步骤和材料…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
+            <input aria-label="全域搜索" placeholder="搜索事项、办理记录、材料和文件库…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
             <button disabled={searching || !searchQuery.trim()}>{searching ? "搜索中…" : "搜索"}</button>
           </form>
           {searchOpen && (
             <div className="search-results-panel">
               <div className="search-results-head"><strong>搜索结果</strong><span>{searchResults.length ? `显示 ${searchResults.length} 条` : "没有匹配内容"}</span><button type="button" onClick={() => setSearchOpen(false)}>关闭</button></div>
               {searchResults.map((result, index) => (
-                <button className="search-result" key={`${result.caseId}-${result.stepId}-${result.field}-${index}`} onClick={() => void openSearchResult(result)}>
-                  <strong>{result.caseTitle}</strong>
-                  <span>{result.stepTitle ? `${result.stepTitle} · ` : ""}{result.field}</span>
+                <button className="search-result" key={`${result.caseId ?? result.libraryFileId}-${result.stepId}-${result.field}-${index}`} onClick={() => void openSearchResult(result)}>
+                  <strong>{result.fileName ?? result.caseTitle}</strong>
+                  <span>{result.libraryFileId ? `文件库 · ${result.field}` : `${result.stepTitle ? `${result.stepTitle} · ` : ""}${result.field}`}</span>
                   <small>{result.snippet}</small>
                 </button>
               ))}
-              {searchResults.length === 0 && <p className="search-empty">试试事项名称、办理记录、采购步骤名称或材料文本中的关键词。</p>}
+              {searchResults.length === 0 && <p className="search-empty">试试事项名称、办理记录、材料文本或文件库名称与说明中的关键词。</p>}
             </div>
           )}
         </div>
         <div className="top-actions">
           {!online && <span className="offline-pill">离线 · 仅可查看已打开页面</span>}
           <span className={`sync-pill ${sync.status}`}><i />{statusLabel(sync.status)}</span>
-          {(sync.status === "failed" || cases.some((record) => record.steps.some((step) => step.attachments.some((attachment) => attachment.syncStatus === "failed")))) && <button className="quiet-button" onClick={retrySync} disabled={busy}>重试同步</button>}
+          {(sync.status === "failed" ||
+            cases.some((record) => record.steps.some((step) => step.attachments.some((attachment) => attachment.syncStatus === "failed"))) ||
+            libraryFiles.some((file) => file.syncStatus === "failed")) &&
+            <button className="quiet-button" onClick={retrySync} disabled={busy}>重试同步</button>}
           {installPrompt && <button className="quiet-button" onClick={() => void installPrompt.prompt()}>安装应用</button>}
-          <button className={`quiet-button ${caseListPage ? "active" : ""}`} onClick={() => { setCaseListPage((current) => !current); setCaseListNotice(""); }}>{caseListPage ? "返回办理页面" : "事项列表"}</button>
+          <button className={`quiet-button ${caseListPage ? "active" : ""}`} onClick={() => { setCaseListPage((current) => !current); setLibraryPage(false); setCaseListNotice(""); }}>{caseListPage ? "返回办理页面" : "事项列表"}</button>
+          <button className={`quiet-button ${libraryPage ? "active" : ""}`} onClick={() => { setLibraryPage((current) => !current); setCaseListPage(false); setLibraryNotice(""); }}>{libraryPage ? "返回办理页面" : "文件库"}</button>
           <button className="quiet-button" onClick={() => { setTodoEditing(null); setTodoOpen(true); }}>临时待办（{todos.filter((todo) => !todo.isCompleted).length}|{todos.filter((todo) => todo.isCompleted).length}）</button>
           <button className="quiet-button" onClick={() => setSettingsPage("procurement")}>采购路径设置</button>
           <button className="quiet-button" onClick={() => setSettingsPage("ai")}>AI 设置</button>
@@ -1174,7 +1275,19 @@ function App() {
 
         <section className="main-panel">
           {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
-          {caseListPage ? (
+          {libraryPage ? (
+            <FileLibraryPage
+              files={libraryFiles}
+              busy={busy}
+              online={online}
+              notice={libraryNotice}
+              onDismissNotice={() => setLibraryNotice("")}
+              onAdd={(file, description) => void addLibraryFile(file, description)}
+              onEdit={(file, filename, description) => updateLibraryFile(file, filename, description)}
+              onDelete={(file) => void deleteLibraryFile(file)}
+              onOpen={(file) => void openAttachment(file)}
+            />
+          ) : caseListPage ? (
             <CaseListPage
               cases={cases}
               busy={busy}
@@ -1526,6 +1639,123 @@ function App() {
           onClose={() => setAuditChecklistOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+function FileLibraryPage({
+  files,
+  busy,
+  online,
+  notice,
+  onDismissNotice,
+  onAdd,
+  onEdit,
+  onDelete,
+  onOpen,
+}: {
+  files: LibraryFile[];
+  busy: boolean;
+  online: boolean;
+  notice: string;
+  onDismissNotice: () => void;
+  onAdd: (file: File, description: string) => void;
+  onEdit: (file: LibraryFile, filename: string, description: string) => Promise<void>;
+  onDelete: (file: LibraryFile) => void;
+  onOpen: (file: LibraryFile) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [description, setDescription] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [filenameDraft, setFilenameDraft] = useState("");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
+  const filteredFiles = files.filter((file) =>
+    `${file.filename}\n${file.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
+
+  function addFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedFile) return;
+    onAdd(selectedFile, description);
+    setSelectedFile(null);
+    setDescription("");
+    const input = event.currentTarget.elements.namedItem("library-file");
+    if (input instanceof HTMLInputElement) input.value = "";
+  }
+
+  async function saveEdit(file: LibraryFile) {
+    await onEdit(file, filenameDraft, descriptionDraft);
+    setEditingId(null);
+  }
+
+  return (
+    <div className="file-library-page">
+      <div className="file-library-heading">
+        <div><p className="eyebrow">统一材料管理</p><h1>文件库</h1><p>添加常用文件、维护文件名称和说明；与事项附件相同的文件内容只保存一份。</p></div>
+      </div>
+      {notice && <div className="case-list-notice" role="status"><span>{notice}</span><button type="button" onClick={onDismissNotice}>关闭</button></div>}
+      <form className="file-library-upload" onSubmit={addFile}>
+        <label className="file-library-upload-label">
+          <span>选择文件</span>
+          <input
+            name="library-file"
+            type="file"
+            accept={ATTACHMENT_ACCEPT}
+            disabled={!online || busy}
+            onChange={(event) => setSelectedFile(event.currentTarget.files?.[0] ?? null)}
+          />
+        </label>
+        <span className="file-library-selected" title={selectedFile?.name}>{selectedFile?.name ?? "尚未选择文件"}</span>
+        <input
+          aria-label="文件说明"
+          maxLength={2000}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder="文件说明（可选）"
+          disabled={!online || busy}
+        />
+        <button type="submit" className="primary" disabled={!online || busy || !selectedFile}>{busy ? "处理中…" : "添加到文件库"}</button>
+      </form>
+      <div className="file-library-toolbar">
+        <label className="case-list-search"><span>⌕</span><input aria-label="筛选文件库" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="按文件名称或说明筛选" /></label>
+        <span>共 {files.length} 个文件</span>
+      </div>
+      <div className="file-library-table-wrap">
+        <table className="file-library-table">
+          <thead><tr><th>文件名称</th><th>说明</th><th>大小</th><th>更新时间</th><th>操作</th></tr></thead>
+          <tbody>
+            {filteredFiles.map((file) => (
+              <tr key={file.id}>
+                <td className="file-library-name">
+                  {editingId === file.id ? (
+                    <form className="file-library-editor" onSubmit={(event) => { event.preventDefault(); void saveEdit(file).catch(() => {}); }}>
+                      <input autoFocus aria-label="文件名称" required maxLength={120} value={filenameDraft} onChange={(event) => setFilenameDraft(event.target.value)} />
+                      <input aria-label="文件说明" maxLength={2000} value={descriptionDraft} onChange={(event) => setDescriptionDraft(event.target.value)} />
+                      <button type="submit" className="text-button" disabled={!online || busy || !filenameDraft.trim()}>保存</button>
+                      <button type="button" className="text-button" onClick={() => setEditingId(null)}>取消</button>
+                    </form>
+                  ) : <button type="button" className="attachment-link" onClick={() => onOpen(file)}>{file.filename}</button>}
+                  <small>{file.syncMessage}</small>
+                </td>
+                <td className="file-library-description">{file.description || "—"}</td>
+                <td>{file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${(file.size / 1024).toFixed(0)} KB`}</td>
+                <td>{formatTime(file.updatedAt)}</td>
+                <td><div className="case-row-actions">
+                  <button type="button" className="text-button" disabled={busy} onClick={() => onOpen(file)}>打开</button>
+                  <button type="button" className="text-button" disabled={!online || busy} onClick={() => {
+                    setEditingId(file.id);
+                    setFilenameDraft(file.filename);
+                    setDescriptionDraft(file.description);
+                  }}>修改</button>
+                  <button type="button" className="text-button danger-text" disabled={!online || busy} onClick={() => onDelete(file)}>删除</button>
+                </div></td>
+              </tr>
+            ))}
+            {filteredFiles.length === 0 && <tr><td className="case-table-empty" colSpan={5}>{files.length ? "没有符合筛选条件的文件" : "文件库为空，可从上方添加文件"}</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

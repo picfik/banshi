@@ -21,11 +21,27 @@ export type Attachment = {
   contentType: string;
   size: number;
   objectKey: string;
+  contentHash?: string;
   uploadedAt: string;
   uploadedBy: string;
   syncStatus: SyncStatus["status"];
   syncMessage: string;
   analysis: Analysis | null;
+};
+
+export type LibraryFile = {
+  id: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  objectKey: string;
+  description: string;
+  contentHash?: string;
+  createdAt: string;
+  updatedAt: string;
+  uploadedBy: string;
+  syncStatus: SyncStatus["status"];
+  syncMessage: string;
 };
 
 export type ProcurementStep = {

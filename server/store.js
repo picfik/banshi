@@ -167,6 +167,7 @@ export function createInitialData() {
     version: 1,
     cases: [],
     todos: [],
+    library: [],
     audit: [],
     settings: { procurementModes: getDefaultProcurementModes() },
     sync: { status: "not_configured", message: "OSS 未配置" },
@@ -186,6 +187,12 @@ export function createDataStore(filePath) {
       }
       data = parsed;
       let migrated = false;
+      if (data.library === undefined) {
+        data.library = [];
+        migrated = true;
+      } else if (!Array.isArray(data.library)) {
+        throw new Error("文件库数据结构无效");
+      }
       if (!Array.isArray(data.todos)) {
         data.todos = [];
         migrated = true;

@@ -121,7 +121,7 @@ function publicSync(sync, data) {
         (procurementStep.attachments ?? []).some((attachment) => attachment.syncStatus === "failed"),
       ),
     ),
-  );
+  ) || data?.library?.some((file) => file.syncStatus === "failed");
   if (sync.status === "success" && attachmentFailure) {
     return { status: "failed", message: "部分附件 OSS 同步失败；可重试同步", updatedAt: sync.updatedAt ?? null };
   }
@@ -156,6 +156,49 @@ function allAttachments(record) {
     ...step.attachments,
     ...(step.procurementSteps ?? []).flatMap((procurementStep) => procurementStep.attachments ?? []),
   ]);
+}
+
+function allStoredFiles(data) {
+  return [...data.cases.flatMap(allAttachments), ...(data.library ?? [])];
+}
+
+async function hashPath(filePath) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function hashStoredFile(file, uploadDir, ossClientPromise) {
+  if (file.contentHash) return file.contentHash;
+  if (file.localPath) {
+    file.contentHash = await hashPath(path.join(uploadDir, path.basename(file.localPath)));
+    return file.contentHash;
+  }
+  const client = await ossClientPromise;
+  if (!client) throw new Error(`本地文件副本缺失，且 OSS 未配置：${file.filename}`);
+  const result = await client.get(file.objectKey);
+  const content = result.content;
+  const bytes = content instanceof Blob ? Buffer.from(await content.arrayBuffer()) : content;
+  if (typeof bytes !== "string" && !Buffer.isBuffer(bytes) && !ArrayBuffer.isView(bytes)) {
+    throw new Error(`OSS 文件内容格式无法识别：${file.filename}`);
+  }
+  file.contentHash = createHash("sha256").update(bytes).digest("hex");
+  return file.contentHash;
+}
+
+async function findStoredFile(data, contentHash, size, uploadDir, ossClientPromise) {
+  const seenKeys = new Set();
+  for (const file of allStoredFiles(data)) {
+    if (file.size !== size || seenKeys.has(file.objectKey)) continue;
+    seenKeys.add(file.objectKey);
+    if (await hashStoredFile(file, uploadDir, ossClientPromise) === contentHash) return file;
+  }
+  return null;
+}
+
+function publicLibraryFile(file) {
+  const { localPath, extractedText, contentHash, ...metadata } = file;
+  return metadata;
 }
 
 function validateProcurementModes(input) {
@@ -247,6 +290,29 @@ function searchCases(data, query) {
       }
     }
   }
+  for (const file of data.library ?? []) {
+    for (const [field, value] of [
+      ["文件库名称", file.filename],
+      ["文件库说明", file.description],
+      ["文件库内容", file.extractedText],
+    ]) {
+      if (typeof value !== "string" || !value) continue;
+      const index = value.toLocaleLowerCase().indexOf(term);
+      if (index < 0) continue;
+      const start = Math.max(0, index - 55);
+      const end = Math.min(value.length, index + term.length + 95);
+      results.push({
+        caseId: null,
+        libraryFileId: file.id,
+        fileName: file.filename,
+        caseTitle: "文件库",
+        stepId: null,
+        stepTitle: null,
+        field,
+        snippet: `${start > 0 ? "…" : ""}${value.slice(start, end)}${end < value.length ? "…" : ""}`,
+      });
+    }
+  }
   return results;
 }
 
@@ -277,11 +343,12 @@ export async function createApp({
     const removedIds = new Set(caseIds);
     const keys = [...new Set(records.flatMap((record) => allAttachments(record).map((item) => item.objectKey)))];
     const remaining = dataStore.data.cases.filter((record) => !removedIds.has(record.id));
-    const removableKeys = keys.filter((key) => !remaining.some((record) =>
-      allAttachments(record).some((item) => item.objectKey === key),
-    ));
+    const remainingFiles = [...remaining.flatMap(allAttachments), ...(dataStore.data.library ?? [])];
+    const removableKeys = keys.filter((key) => !remainingFiles.some((item) => item.objectKey === key));
     const localPaths = [...new Set(records.flatMap((record) => allAttachments(record)
-      .map((item) => item.localPath).filter(Boolean)))];
+      .map((item) => item.localPath).filter(Boolean)))].filter((localPath) =>
+      !remainingFiles.some((item) => item.localPath === localPath),
+    );
     await dataStore.transaction(async (data) => {
       data.cases = remaining;
       records.forEach((record) => addAudit(data, username, "case_deleted", record.id, {
@@ -830,6 +897,264 @@ export async function createApp({
     },
   });
 
+  app.get("/api/library", (req, res) => {
+    res.json({
+      files: [...(dataStore.data.library ?? [])]
+        .sort((a, b) => a.filename.localeCompare(b.filename))
+        .map(publicLibraryFile),
+      sync: publicSync(dataStore.data.sync, dataStore.data),
+    });
+  });
+
+  app.get("/api/library/:fileId", (req, res) => {
+    const file = (dataStore.data.library ?? []).find((item) => item.id === req.params.fileId);
+    if (!file) return sendError(res, 404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    res.json({ file: publicLibraryFile(file) });
+  });
+
+  app.get("/api/library/:fileId/content", async (req, res) => {
+    const file = (dataStore.data.library ?? []).find((item) => item.id === req.params.fileId);
+    if (!file) return sendError(res, 404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    if (!file.localPath) {
+      const client = await ossClientPromise;
+      if (!client || file.syncStatus !== "success") {
+        return sendError(res, 404, "LIBRARY_FILE_MISSING", "文件库中没有可读取的本地或 OSS 文件副本");
+      }
+      const inline = file.contentType === "application/pdf" || file.contentType === "text/plain" || file.contentType.startsWith("image/");
+      const url = client.signatureUrl(file.objectKey, {
+        expires: 3600,
+        response: { "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.filename)}` },
+      });
+      return res.redirect(url);
+    }
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader(
+      "Content-Disposition",
+      `${file.contentType === "application/pdf" || file.contentType === "text/plain" || file.contentType.startsWith("image/") ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const stream = createReadStream(path.join(resolvedUploadDir, path.basename(file.localPath)));
+    stream.on("error", (error) => {
+      if (res.headersSent) return res.destroy(error);
+      if (error.code === "ENOENT") return sendError(res, 404, "LIBRARY_FILE_MISSING", "服务端本地文件副本不存在；请从备份恢复");
+      return sendError(res, 500, "LIBRARY_FILE_READ_FAILED", "服务端读取文件失败");
+    });
+    stream.pipe(res);
+  });
+
+  app.post("/api/library", upload.single("file"), async (req, res) => {
+    if (!req.file) return sendError(res, 400, "FILE_REQUIRED", "请选择要加入文件库的文件");
+    const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
+    if (description.length > 2000) {
+      await removeTemporaryUpload(req.file.path);
+      return sendError(res, 400, "INVALID_DESCRIPTION", "文件说明不能超过 2000 个字符");
+    }
+    const filename = safeFilename(req.file.originalname);
+    let contentHash;
+    let shared;
+    try {
+      contentHash = await hashPath(req.file.path);
+      shared = await findStoredFile(dataStore.data, contentHash, req.file.size, resolvedUploadDir, ossClientPromise);
+    } catch (reason) {
+      await removeTemporaryUpload(req.file.path);
+      return sendError(res, 502, "FILE_HASH_FAILED", `无法校验已存文件内容，已停止上传以避免重复：${reason instanceof Error ? reason.message : String(reason)}`);
+    }
+
+    const existing = shared && (dataStore.data.library ?? []).find((item) => item.objectKey === shared.objectKey);
+    if (existing) {
+      await removeTemporaryUpload(req.file.path);
+      const auditLength = dataStore.data.audit.length;
+      try {
+        await dataStore.transaction(async (data) => {
+          addAudit(data, req.username, "library_file_duplicate_ignored", null, { fileId: existing.id, filename: existing.filename });
+          await dataStore.save();
+          await syncJson();
+        });
+      } catch (reason) {
+        dataStore.data.audit.length = auditLength;
+        throw reason;
+      }
+      return res.json({
+        file: publicLibraryFile(existing),
+        reused: true,
+        sync: publicSync(dataStore.data.sync, dataStore.data),
+      });
+    }
+
+    const id = randomUUID();
+    const contentType = shared?.contentType ?? (req.file.mimetype || "application/octet-stream");
+    const key = shared?.objectKey ?? objectKey(env.OSS_PREFIX ?? "casework", `attachments/content/${contentHash}`);
+    let syncStatus = shared?.syncStatus ?? "not_configured";
+    let syncMessage = shared ? "已复用事项附件的文件内容" : "OSS 未配置；文件仅保存在服务端本地";
+    try {
+      const client = await ossClientPromise;
+      if (!shared && client) {
+        await client.putStream(key, createReadStream(req.file.path), {
+          contentLength: req.file.size,
+          headers: {
+            "Content-Type": contentType,
+            "Cache-Control": "private, no-store",
+            ...(contentType === "application/pdf" || contentType === "text/plain"
+              ? {}
+              : { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` }),
+          },
+        });
+        syncStatus = "success";
+        syncMessage = "文件已同步到 OSS";
+      }
+    } catch {
+      syncStatus = "failed";
+      syncMessage = "文件 OSS 同步失败；本地副本已保存，可重试同步";
+    }
+    const libraryFile = {
+      id,
+      filename,
+      contentType,
+      size: req.file.size,
+      objectKey: key,
+      contentHash,
+      description,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      uploadedBy: req.username,
+      syncStatus,
+      syncMessage,
+      localPath: shared?.localPath ?? req.file.filename,
+      extractedText: shared?.extractedText ?? (
+        contentType.startsWith("text/") || /\.(txt|csv|tsv|md|html?|xml|json|rtf)$/i.test(filename)
+          ? await readTextPreview(req.file.path)
+          : ""
+      ),
+    };
+    const previousLibrary = dataStore.data.library;
+    const auditLength = dataStore.data.audit.length;
+    let duplicateNow = null;
+    try {
+      await dataStore.transaction(async (data) => {
+        if (!Array.isArray(data.library)) data.library = [];
+        duplicateNow = data.library.find((item) => item.contentHash === contentHash) ?? null;
+        if (duplicateNow) {
+          addAudit(data, req.username, "library_file_duplicate_ignored", null, {
+            fileId: duplicateNow.id,
+            filename: duplicateNow.filename,
+          });
+        } else {
+          data.library.push(libraryFile);
+          addAudit(data, req.username, "library_file_added", null, { fileId: id, filename });
+        }
+        await dataStore.save();
+        await syncJson();
+      });
+    } catch (reason) {
+      dataStore.data.library = previousLibrary;
+      dataStore.data.audit.length = auditLength;
+      await removeTemporaryUpload(req.file.path);
+      if (!shared && syncStatus === "success") {
+        try {
+          const client = await ossClientPromise;
+          if (client) await client.delete(key);
+        } catch (cleanupReason) {
+          throw new Error(`文件库保存失败且 OSS 清理失败：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`, { cause: reason });
+        }
+      }
+      throw reason;
+    }
+    if (duplicateNow || shared?.localPath) await removeTemporaryUpload(req.file.path);
+    if (duplicateNow) {
+      return res.json({
+        file: publicLibraryFile(duplicateNow),
+        reused: true,
+        sync: publicSync(dataStore.data.sync, dataStore.data),
+      });
+    }
+    return res.status(201).json({
+      file: publicLibraryFile(libraryFile),
+      reused: false,
+      sync: publicSync(dataStore.data.sync, dataStore.data),
+    });
+  });
+
+  app.patch("/api/library/:fileId", async (req, res) => {
+    const file = (dataStore.data.library ?? []).find((item) => item.id === req.params.fileId);
+    if (!file) return sendError(res, 404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    const filename = typeof req.body?.filename === "string" ? req.body.filename.trim() : "";
+    const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
+    if (!filename || filename.length > 120 || !isSupportedAttachmentName(filename)) {
+      return sendError(res, 400, "INVALID_FILENAME", "文件名称必填、不超过 120 个字符且扩展名必须受支持");
+    }
+    if (typeof req.body?.description !== "string" || description.length > 2000) {
+      return sendError(res, 400, "INVALID_DESCRIPTION", "文件说明不能超过 2000 个字符");
+    }
+    const previous = { filename: file.filename, description: file.description, updatedAt: file.updatedAt };
+    const auditLength = dataStore.data.audit.length;
+    try {
+      await dataStore.transaction(async (data) => {
+        file.filename = filename;
+        file.description = description;
+        file.updatedAt = new Date().toISOString();
+        addAudit(data, req.username, "library_file_updated", null, { fileId: file.id, filename });
+        await dataStore.save();
+        await syncJson();
+      });
+    } catch (reason) {
+      Object.assign(file, previous);
+      dataStore.data.audit.length = auditLength;
+      throw reason;
+    }
+    res.json({ file: publicLibraryFile(file), sync: publicSync(dataStore.data.sync, dataStore.data) });
+  });
+
+  app.delete("/api/library/:fileId", async (req, res) => {
+    const file = (dataStore.data.library ?? []).find((item) => item.id === req.params.fileId);
+    if (!file) return sendError(res, 404, "LIBRARY_FILE_NOT_FOUND", "未找到该文件");
+    const remainingLibrary = dataStore.data.library.filter((item) => item.id !== file.id);
+    const remainingFiles = [
+      ...dataStore.data.cases.flatMap(allAttachments),
+      ...remainingLibrary,
+    ];
+    const preservedSharedContent = remainingFiles.some((item) => item.objectKey === file.objectKey);
+    const removableLocalPath = file.localPath &&
+      !remainingFiles.some((item) => item.localPath === file.localPath)
+      ? file.localPath
+      : null;
+    const previousLibrary = dataStore.data.library;
+    const auditLength = dataStore.data.audit.length;
+    try {
+      await dataStore.transaction(async (data) => {
+        data.library = remainingLibrary;
+        addAudit(data, req.username, "library_file_deleted", null, {
+          fileId: file.id,
+          filename: file.filename,
+          preservedSharedContent,
+        });
+        await dataStore.save();
+        await syncJson();
+      });
+    } catch (reason) {
+      dataStore.data.library = previousLibrary;
+      dataStore.data.audit.length = auditLength;
+      throw reason;
+    }
+    const cleanupErrors = [];
+    if (!preservedSharedContent && file.syncStatus === "success") {
+      try {
+        const client = await ossClientPromise;
+        if (client) await client.delete(file.objectKey);
+      } catch (reason) {
+        cleanupErrors.push(`${file.objectKey}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      }
+    }
+    if (removableLocalPath) {
+      try {
+        await removeTemporaryUpload(path.join(resolvedUploadDir, path.basename(removableLocalPath)));
+      } catch (reason) {
+        cleanupErrors.push(`${removableLocalPath}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      }
+    }
+    res.json({ ok: true, preservedSharedContent, cleanupErrors, sync: publicSync(dataStore.data.sync, dataStore.data) });
+  });
+
   app.post("/api/cases/:caseId/steps/:stepId/attachments", (req, res, next) => {
     const record = getCase(req.params.caseId);
     if (!record) return sendError(res, 404, "CASE_NOT_FOUND", "未找到该事项");
@@ -872,14 +1197,24 @@ export async function createApp({
     const id = req.file.filename;
     const filename = safeFilename(req.file.originalname);
     const diskPath = req.file.path;
-    const contentType = req.file.mimetype || "application/octet-stream";
-    const key = objectKey(env.OSS_PREFIX ?? "casework", `attachments/${record.id}/${id}`);
-    let syncStatus = "not_configured";
-    let syncMessage = "OSS 未配置；附件仅保存在服务端本地";
+    const uploadedContentType = req.file.mimetype || "application/octet-stream";
+    let contentHash;
+    let shared;
     let ossClient = null;
     try {
+      contentHash = await hashPath(diskPath);
+      shared = await findStoredFile(dataStore.data, contentHash, req.file.size, resolvedUploadDir, ossClientPromise);
+    } catch (reason) {
+      await removeTemporaryUpload(diskPath);
+      return sendError(res, 502, "FILE_HASH_FAILED", `无法校验已存文件内容，已停止上传以避免重复：${reason instanceof Error ? reason.message : String(reason)}`);
+    }
+    const key = shared?.objectKey ?? objectKey(env.OSS_PREFIX ?? "casework", `attachments/content/${contentHash}`);
+    const contentType = shared?.contentType ?? uploadedContentType;
+    let syncStatus = shared?.syncStatus ?? "not_configured";
+    let syncMessage = shared ? "已复用相同内容的已存文件" : "OSS 未配置；附件仅保存在服务端本地";
+    try {
       ossClient = await ossClientPromise;
-      if (ossClient) {
+      if (!shared && ossClient) {
         await ossClient.putStream(key, createReadStream(diskPath), {
           contentLength: req.file.size,
           headers: {
@@ -903,27 +1238,48 @@ export async function createApp({
       contentType,
       size: req.file.size,
       objectKey: key,
-      localPath: id,
+      contentHash,
+      localPath: shared?.localPath ?? id,
       uploadedAt: new Date().toISOString(),
       uploadedBy: req.username,
       syncStatus,
       syncMessage,
-      extractedText: contentType === "text/plain"
+      extractedText: shared?.extractedText ?? (contentType === "text/plain"
         ? await readTextPreview(diskPath)
-        : await readOfficePreview(diskPath, filename).catch(() => ""),
-      analysis: null,
+        : await readOfficePreview(diskPath, filename).catch(() => "")),
+      analysis: shared?.analysis ?? null,
     };
-    await dataStore.transaction(async (data) => {
-      (procurementStep ?? step).attachments.push(attachment);
-      record.updatedAt = new Date().toISOString();
-      addAudit(data, req.username, "attachment_uploaded", record.id, {
-        stepId: step.id,
-        ...(procurementStep ? { procurementStepId: procurementStep.id } : {}),
-        attachmentId: id,
+    const attachmentOwner = procurementStep ?? step;
+    const previousAttachments = [...attachmentOwner.attachments];
+    const previousUpdatedAt = record.updatedAt;
+    const auditLength = dataStore.data.audit.length;
+    try {
+      await dataStore.transaction(async (data) => {
+        attachmentOwner.attachments.push(attachment);
+        record.updatedAt = new Date().toISOString();
+        addAudit(data, req.username, "attachment_uploaded", record.id, {
+          stepId: step.id,
+          ...(procurementStep ? { procurementStepId: procurementStep.id } : {}),
+          attachmentId: id,
+        });
+        await dataStore.save();
+        await syncJson();
       });
-      await dataStore.save();
-      await syncJson();
-    });
+    } catch (reason) {
+      attachmentOwner.attachments = previousAttachments;
+      record.updatedAt = previousUpdatedAt;
+      dataStore.data.audit.length = auditLength;
+      await removeTemporaryUpload(diskPath);
+      if (!shared && syncStatus === "success") {
+        try {
+          if (ossClient) await ossClient.delete(key);
+        } catch (cleanupReason) {
+          throw new Error(`事项附件保存失败且 OSS 清理失败：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`, { cause: reason });
+        }
+      }
+      throw reason;
+    }
+    if (shared?.localPath) await removeTemporaryUpload(diskPath);
     res.status(201).json({ attachment: publicAttachment(attachment), case: publicCase(record), sync: publicSync(dataStore.data.sync, dataStore.data) });
   });
 
@@ -964,12 +1320,19 @@ export async function createApp({
     const attachment = attachmentOwner?.attachments.find((item) => item.id === req.params.attachmentId);
     if (!attachment) return sendError(res, 404, "ATTACHMENT_NOT_FOUND", "未找到该材料");
     if (req.body?.confirm !== true) return sendError(res, 400, "CONFIRM_REQUIRED", "删除材料需要明确确认");
-    try {
-      const client = await ossClientPromise;
-      if (client && attachment.syncStatus === "success") await client.delete(attachment.objectKey);
-    } catch {
-      return sendError(res, 502, "OSS_DELETE_FAILED", "OSS 删除失败，材料记录未变更");
+    const remainingFiles = allStoredFiles(dataStore.data).filter((item) => item !== attachment);
+    const referencedByOtherCase = dataStore.data.cases.some((other) =>
+      other.id !== record.id && allAttachments(other).some((item) => item.objectKey === attachment.objectKey),
+    );
+    const referencedByLibrary = (dataStore.data.library ?? []).some((item) => item.objectKey === attachment.objectKey);
+    if (referencedByOtherCase || referencedByLibrary) {
+      return sendError(res, 409, "ATTACHMENT_SHARED", "该附件还被其他事项或文件库引用，不能删除");
     }
+    const deleteObject = !remainingFiles.some((item) => item.objectKey === attachment.objectKey);
+    const deleteLocalPath = attachment.localPath &&
+      !remainingFiles.some((item) => item.localPath === attachment.localPath)
+      ? attachment.localPath
+      : null;
     await dataStore.transaction(async (data) => {
       attachmentOwner.attachments = attachmentOwner.attachments.filter((item) => item.id !== attachment.id);
       record.updatedAt = new Date().toISOString();
@@ -981,8 +1344,27 @@ export async function createApp({
       await dataStore.save();
       await syncJson();
     });
-    await unlink(path.join(resolvedUploadDir, attachment.localPath)).catch(() => {});
-    res.json({ case: publicCase(record), sync: publicSync(dataStore.data.sync, dataStore.data) });
+    const cleanupErrors = [];
+    if (deleteObject && attachment.syncStatus === "success") {
+      try {
+        const client = await ossClientPromise;
+        if (client) await client.delete(attachment.objectKey);
+      } catch (reason) {
+        cleanupErrors.push(reason instanceof Error ? reason.message : String(reason));
+      }
+    }
+    if (deleteLocalPath) {
+      try {
+        await removeTemporaryUpload(path.join(resolvedUploadDir, path.basename(deleteLocalPath)));
+      } catch (reason) {
+        cleanupErrors.push(reason instanceof Error ? reason.message : String(reason));
+      }
+    }
+    res.json({
+      case: publicCase(record),
+      sync: publicSync(dataStore.data.sync, dataStore.data),
+      cleanupError: cleanupErrors.length ? cleanupErrors.join("; ") : null,
+    });
   });
 
   app.post("/api/cases/:caseId/steps/:stepId/attachments/:attachmentId/analyze", async (req, res) => {
@@ -1029,31 +1411,26 @@ export async function createApp({
         await dataStore.save();
         return;
       }
-      for (const record of data.cases) {
-        for (const step of record.steps) {
-          for (const attachment of [
-            ...step.attachments,
-            ...(step.procurementSteps ?? []).flatMap((procurementStep) => procurementStep.attachments ?? []),
-          ]) {
-            if (attachment.syncStatus === "success") continue;
-            try {
-              await client.putStream(attachment.objectKey, createReadStream(path.join(resolvedUploadDir, attachment.localPath)), {
-                contentLength: attachment.size,
-                headers: {
-                  "Content-Type": attachment.contentType,
-                  "Cache-Control": "private, no-store",
-                  ...(attachment.contentType === "application/pdf" || attachment.contentType === "text/plain"
-                    ? {}
-                    : { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}` }),
-                },
-              });
-              attachment.syncStatus = "success";
-              attachment.syncMessage = "附件已同步到 OSS";
-            } catch {
-              attachment.syncStatus = "failed";
-              attachment.syncMessage = "附件 OSS 同步失败；本地副本已保存，可重试";
-            }
-          }
+      for (const file of allStoredFiles(data)) {
+        if (file.syncStatus === "success") continue;
+        try {
+          await client.putStream(file.objectKey, createReadStream(path.join(resolvedUploadDir, path.basename(file.localPath))), {
+            contentLength: file.size,
+            headers: {
+              "Content-Type": file.contentType,
+              "Cache-Control": "private, no-store",
+              ...(file.contentType === "application/pdf" || file.contentType === "text/plain"
+                ? {}
+                : { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}` }),
+            },
+          });
+          file.syncStatus = "success";
+          file.syncMessage = data.library.includes(file) ? "文件已同步到 OSS" : "附件已同步到 OSS";
+        } catch {
+          file.syncStatus = "failed";
+          file.syncMessage = data.library.includes(file)
+            ? "文件 OSS 同步失败；本地副本已保存，可重试"
+            : "附件 OSS 同步失败；本地副本已保存，可重试";
         }
       }
       addAudit(data, req.username, "oss_sync_retried", null);
@@ -1066,7 +1443,7 @@ export async function createApp({
           (procurementStep.attachments ?? []).some((attachment) => attachment.syncStatus !== "success"),
         ),
       ),
-    );
+    ) || dataStore.data.library.some((file) => file.syncStatus !== "success");
     if (dataStore.data.sync.status !== "success" || failedAttachments) {
       const state = publicSync(dataStore.data.sync, dataStore.data);
       const code = failedAttachments ? "OSS_ATTACHMENT_SYNC_FAILED" : "OSS_SYNC_FAILED";

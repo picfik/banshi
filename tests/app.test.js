@@ -221,6 +221,85 @@ test("global search finds case records and step notes", async (t) => {
   ));
 });
 
+test("file library supports CRUD, global search and deduplication with case attachments", async (t) => {
+  const context = await setup();
+  t.after(() => rm(context.directory, { recursive: true, force: true }));
+  const record = await newCase(context.agent);
+  const content = Buffer.from("unique library content search token");
+
+  const added = await context.agent
+    .post("/api/library")
+    .field("description", "library description token")
+    .attach("file", content, { filename: "shared-library.txt", contentType: "text/plain" });
+  assert.equal(added.status, 201);
+  assert.equal(added.body.reused, false);
+  const file = added.body.file;
+  assert.equal("localPath" in file, false);
+  assert.equal("contentHash" in file, false);
+
+  const duplicate = await context.agent
+    .post("/api/library")
+    .field("description", "ignored")
+    .attach("file", content, { filename: "renamed-copy.txt", contentType: "text/plain" });
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.reused, true);
+  assert.equal(context.dataStore.data.library.length, 1);
+
+  const differentContent = Buffer.from("unique library content search tokeN");
+  assert.equal(differentContent.length, content.length);
+  const distinct = await context.agent
+    .post("/api/library")
+    .field("description", "different file")
+    .attach("file", differentContent, { filename: "shared-library.txt", contentType: "text/plain" });
+  assert.equal(distinct.status, 201);
+  assert.notEqual(distinct.body.file.objectKey, file.objectKey);
+
+  const viewed = await context.agent.get(`/api/library/${file.id}/content`);
+  assert.equal(viewed.status, 200);
+  assert.equal(viewed.text, content.toString());
+
+  const attachment = await context.agent
+    .post(`/api/cases/${record.id}/steps/source-register/attachments`)
+    .attach("file", content, { filename: "case-copy.txt", contentType: "text/plain" });
+  assert.equal(attachment.status, 201);
+  assert.equal(attachment.body.attachment.objectKey, file.objectKey);
+  assert.equal(attachment.body.attachment.contentHash, context.dataStore.data.library[0].contentHash);
+
+  const removedCase = await context.agent.delete(`/api/cases/${record.id}`);
+  assert.equal(removedCase.status, 200);
+  assert.equal(removedCase.body.preservedAttachmentCount, 1);
+  const remainingCase = await newCase(context.agent);
+  const remainingAttachment = await context.agent
+    .post(`/api/cases/${remainingCase.id}/steps/source-register/attachments`)
+    .attach("file", content, { filename: "case-copy.txt", contentType: "text/plain" });
+  assert.equal(remainingAttachment.body.attachment.objectKey, file.objectKey);
+
+  const search = await context.agent.get("/api/search").query({ q: "unique library content search token" });
+  assert.equal(search.body.results.some((item) => item.libraryFileId === file.id && item.field === "文件库内容"), true);
+
+  const updated = await context.agent.patch(`/api/library/${file.id}`).send({
+    filename: "updated-library.txt",
+    description: "updated description token",
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.file.filename, "updated-library.txt");
+  assert.equal((await context.agent.get("/api/search").query({ q: "updated description token" })).body.results
+    .some((item) => item.libraryFileId === file.id), true);
+
+  const deleted = await context.agent.delete(`/api/library/${file.id}`);
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.preservedSharedContent, true);
+  assert.equal(context.dataStore.data.library.length, 1);
+
+  const deletedAttachment = await context.agent
+    .delete(`/api/cases/${remainingCase.id}/steps/source-register/attachments/${remainingAttachment.body.attachment.id}`)
+    .send({ confirm: true });
+  assert.equal(deletedAttachment.status, 200);
+  assert.equal(deletedAttachment.body.cleanupError, null);
+  assert.equal((await context.agent.delete(`/api/library/${distinct.body.file.id}`)).status, 200);
+  assert.equal(context.dataStore.data.library.length, 0);
+});
+
 test("a completed current step permits the next sequential step", async (t) => {
   const context = await setup();
   t.after(() => rm(context.directory, { recursive: true, force: true }));

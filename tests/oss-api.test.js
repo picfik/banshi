@@ -209,6 +209,72 @@ test("renames cases and sorts important cases first and held cases last", async 
   assert.equal(result.cases[2].isOnHold, true);
 });
 
+test("file library deduplicates content with case attachments, supports CRUD and global search", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+
+  const record = await context.createCase("文件库关联事项");
+  const attachment = await context.upload(record, "case-asset.txt");
+  const makeLibraryForm = (filename, content, description) => {
+    const form = new FormData();
+    form.set("file", new File([content], filename, { type: "text/plain" }));
+    form.set("description", description);
+    return form;
+  };
+
+  const added = await context.api("/api/library", {
+    method: "POST",
+    body: makeLibraryForm("library-copy.txt", "same file", "library-description-token"),
+  });
+  assert.equal(added.reused, false);
+  assert.equal(added.file.objectKey, attachment.attachment.objectKey);
+  assert.equal((await context.api("/api/library")).files.length, 1);
+
+  const repeated = await context.api("/api/library", {
+    method: "POST",
+    body: makeLibraryForm("another-name.txt", "same file", "ignored description"),
+  });
+  assert.equal(repeated.reused, true);
+  assert.equal((await context.api("/api/library")).files.length, 1);
+  assert.ok((await context.api("/api/search?q=same%20file")).results.some((item) =>
+    item.libraryFileId === added.file.id && item.field === "文件库内容",
+  ));
+
+  const removedCase = await context.api(`/api/cases/${record.id}`, { method: "DELETE" });
+  assert.equal(removedCase.preservedAttachmentCount, 1);
+  assert.equal(context.deleted.length, 0);
+  const remainingCase = await context.createCase("文件库保留事项");
+  const remainingAttachment = await context.upload(remainingCase, "case-asset.txt");
+  assert.equal(remainingAttachment.attachment.objectKey, added.file.objectKey);
+
+  const sameSizeDifferentContent = await context.api("/api/library", {
+    method: "POST",
+    body: makeLibraryForm("library-copy.txt", "same fyle", "different-content-token"),
+  });
+  assert.notEqual(sameSizeDifferentContent.file.objectKey, added.file.objectKey);
+  assert.equal((await context.api("/api/search?q=library-description-token")).results[0].libraryFileId, added.file.id);
+
+  const edited = await context.api(`/api/library/${added.file.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ filename: "renamed-library.txt", description: "edited-library-token" }),
+  });
+  assert.equal(edited.file.filename, "renamed-library.txt");
+  assert.equal((await context.api("/api/search?q=edited-library-token")).results[0].libraryFileId, added.file.id);
+
+  const removed = await context.api(`/api/library/${added.file.id}`, { method: "DELETE" });
+  assert.equal(removed.preservedSharedContent, true);
+  assert.equal(context.deleted.length, 0);
+
+  await context.api(`/api/cases/${remainingCase.id}/steps/source-register/attachments/${remainingAttachment.attachment.id}`, {
+    method: "DELETE",
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(context.deleted.length, 1);
+
+  await context.api(`/api/library/${sameSizeDifferentContent.file.id}`, { method: "DELETE" });
+  assert.equal(context.deleted.length, 2);
+});
+
 test("accepts Office, image and archive attachments and rejects unsupported extensions", async (t) => {
   const context = await setup();
   t.after(() => context.close());
@@ -254,6 +320,11 @@ test("creates signed inline URLs for browser preview without changing download U
   assert.deepEqual(globalThis.__lastSignedOssObject, {
     key: "attachments/image.png",
     options: {},
+  });
+  await context.getAttachmentUrl("attachments/image.png", { filename: "renamed file.png" });
+  assert.deepEqual(globalThis.__lastSignedOssObject, {
+    key: "attachments/image.png",
+    options: { filename: "renamed file.png" },
   });
 });
 
