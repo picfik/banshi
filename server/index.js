@@ -272,6 +272,52 @@ export async function createApp({
   const getCase = (id) => dataStore.data.cases.find((record) => record.id === id);
   const getStep = (record, stepId) => record.steps.find((step) => step.id === stepId);
 
+  async function deleteCases(caseIds, username) {
+    const records = caseIds.map((id) => getCase(id));
+    const removedIds = new Set(caseIds);
+    const keys = [...new Set(records.flatMap((record) => allAttachments(record).map((item) => item.objectKey)))];
+    const remaining = dataStore.data.cases.filter((record) => !removedIds.has(record.id));
+    const removableKeys = keys.filter((key) => !remaining.some((record) =>
+      allAttachments(record).some((item) => item.objectKey === key),
+    ));
+    const localPaths = [...new Set(records.flatMap((record) => allAttachments(record)
+      .map((item) => item.localPath).filter(Boolean)))];
+    await dataStore.transaction(async (data) => {
+      data.cases = remaining;
+      records.forEach((record) => addAudit(data, username, "case_deleted", record.id, {
+        preservedSharedAttachments: keys.length - removableKeys.length,
+        bulk: records.length > 1,
+      }));
+      await dataStore.save();
+      await syncJson();
+    });
+
+    const cleanupErrors = [];
+    for (const localPath of localPaths) {
+      try {
+        await removeTemporaryUpload(path.join(resolvedUploadDir, path.basename(localPath)));
+      } catch (reason) {
+        cleanupErrors.push(`${localPath}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      }
+    }
+    const client = await ossClientPromise;
+    if (client) {
+      for (const key of removableKeys) {
+        try {
+          await client.delete(key);
+        } catch (reason) {
+          cleanupErrors.push(`${key}: ${reason instanceof Error ? reason.message : String(reason)}`);
+        }
+      }
+    }
+    return {
+      deletedCount: records.length,
+      preservedAttachmentCount: keys.length - removableKeys.length,
+      cleanupErrors,
+      sync: publicSync(dataStore.data.sync, dataStore.data),
+    };
+  }
+
   async function syncJson() {
     const client = await ossClientPromise;
     const now = new Date().toISOString();
@@ -396,6 +442,63 @@ export async function createApp({
       await syncJson();
     });
     res.status(201).json({ case: publicCase(record), sync: publicSync(dataStore.data.sync, dataStore.data) });
+  });
+
+  app.post("/api/cases/bulk", async (req, res) => {
+    const inputs = req.body?.cases;
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 500) {
+      return sendError(res, 400, "INVALID_CASE_BATCH", "批量导入需包含 1 至 500 条事项");
+    }
+    for (const [index, item] of inputs.entries()) {
+      if (!item || typeof item !== "object" ||
+        typeof item.title !== "string" || !item.title.trim() || item.title.trim().length > 160) {
+        return sendError(res, 400, "INVALID_TITLE", `第 ${index + 1} 条事项名称必填且不能超过 160 个字符`);
+      }
+      if (typeof item.source !== "string" || !item.source.trim() || item.source.trim().length > 2000) {
+        return sendError(res, 400, "INVALID_SOURCE", `第 ${index + 1} 条事项来源必填且不能超过 2000 个字符`);
+      }
+      if (item.description !== undefined && (typeof item.description !== "string" || item.description.length > 5000)) {
+        return sendError(res, 400, "INVALID_DESCRIPTION", `第 ${index + 1} 条事项说明不能超过 5000 个字符`);
+      }
+    }
+    const records = inputs.map((item) => createCaseRecord({
+      title: item.title,
+      source: item.source,
+      description: item.description ?? "",
+    }, stages));
+    await dataStore.transaction(async (data) => {
+      for (const record of records) {
+        record.createdBy = req.username;
+        data.cases.push(record);
+        addAudit(data, req.username, "case_created", record.id, { import: "bulk" });
+      }
+      await dataStore.save();
+      await syncJson();
+    });
+    res.status(201).json({
+      cases: records.map(publicCase),
+      sync: publicSync(dataStore.data.sync, dataStore.data),
+    });
+  });
+
+  app.delete("/api/cases/bulk", async (req, res) => {
+    const caseIds = req.body?.caseIds;
+    if (!Array.isArray(caseIds) || caseIds.length < 1 || caseIds.length > 500 ||
+      caseIds.some((id) => typeof id !== "string" || !id)) {
+      return sendError(res, 400, "INVALID_CASE_BATCH", "批量删除需提供 1 至 500 个有效事项编号");
+    }
+    if (new Set(caseIds).size !== caseIds.length) {
+      return sendError(res, 400, "INVALID_CASE_BATCH", "批量删除事项编号不能重复");
+    }
+    if (caseIds.some((id) => !getCase(id))) return sendError(res, 404, "CASE_NOT_FOUND", "部分事项不存在，未执行批量删除");
+    const result = await deleteCases(caseIds, req.username);
+    res.json(result);
+  });
+
+  app.delete("/api/cases/:caseId", async (req, res) => {
+    if (!getCase(req.params.caseId)) return sendError(res, 404, "CASE_NOT_FOUND", "未找到该事项");
+    const result = await deleteCases([req.params.caseId], req.username);
+    res.json(result);
   });
 
   app.get("/api/cases/:caseId", (req, res) => {

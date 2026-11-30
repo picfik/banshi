@@ -147,6 +147,41 @@ test("renames cases and orders important cases first and held cases last", async
   assert.equal(listed.body.cases[2].isOnHold, true);
 });
 
+test("bulk creates and deletes cases with validation and attachment cleanup", async (t) => {
+  const context = await setup();
+  t.after(() => rm(context.directory, { recursive: true, force: true }));
+  const invalid = await context.agent.post("/api/cases/bulk").send({
+    cases: [{ title: "有效事项", source: "来源" }, { title: "", source: "缺少名称" }],
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(context.dataStore.data.cases.length, 0);
+
+  const created = await context.agent.post("/api/cases/bulk").send({
+    cases: [
+      { title: "批量事项一", source: "项目甲；起草人：甲" },
+      { title: "批量事项二", source: "项目乙；起草人：乙" },
+      { title: "批量事项三", source: "项目丙；起草人：丙" },
+    ],
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.cases.length, 3);
+  const ids = created.body.cases.map((record) => record.id);
+
+  const invalidDelete = await context.agent.delete("/api/cases/bulk").send({ caseIds: [ids[0], "missing"] });
+  assert.equal(invalidDelete.status, 404);
+  assert.equal(context.dataStore.data.cases.length, 3);
+
+  const deleted = await context.agent.delete("/api/cases/bulk").send({ caseIds: ids.slice(0, 2) });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.deletedCount, 2);
+  assert.deepEqual(context.dataStore.data.cases.map((record) => record.id), [ids[2]]);
+
+  const singleDelete = await context.agent.delete(`/api/cases/${ids[2]}`);
+  assert.equal(singleDelete.status, 200);
+  assert.equal(singleDelete.body.deletedCount, 1);
+  assert.equal(context.dataStore.data.cases.length, 0);
+});
+
 test("saves case-wide AI analyses and rejects malformed analysis payloads", async (t) => {
   const context = await setup();
   t.after(() => rm(context.directory, { recursive: true, force: true }));

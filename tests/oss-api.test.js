@@ -128,6 +128,51 @@ test("does not delete attachments when case deletion fails to sync", async (t) =
   assert.equal(context.deleted.length, 0);
 });
 
+test("bulk imports cases and safely deletes selected records", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+
+  await assert.rejects(
+    context.api("/api/cases/bulk", {
+      method: "POST",
+      body: JSON.stringify({ cases: [{ title: "有效", source: "来源" }, { title: "", source: "来源" }] }),
+    }),
+    (error) => error.status === 400 && error.code === "INVALID_TITLE",
+  );
+  assert.equal((await context.api("/api/cases")).cases.length, 0);
+
+  const imported = await context.api("/api/cases/bulk", {
+    method: "POST",
+    body: JSON.stringify({
+      cases: [
+        { title: "批量事项甲", source: "项目甲；起草人：甲" },
+        { title: "批量事项乙", source: "项目乙；起草人：乙" },
+        { title: "批量事项丙", source: "项目丙；起草人：丙" },
+      ],
+    }),
+  });
+  assert.equal(imported.cases.length, 3);
+  const [first, second, last] = imported.cases;
+  const uploadA = await context.upload(first, "shared-bulk.txt");
+  const uploadB = await context.upload(second, "shared-bulk.txt");
+  const uploadC = await context.upload(last, "shared-bulk.txt");
+  assert.equal(uploadA.attachment.objectKey, uploadB.attachment.objectKey);
+  assert.equal(uploadB.attachment.objectKey, uploadC.attachment.objectKey);
+
+  const deleted = await context.api("/api/cases/bulk", {
+    method: "DELETE",
+    body: JSON.stringify({ caseIds: [first.id, second.id] }),
+  });
+  assert.equal(deleted.deletedCount, 2);
+  assert.equal(deleted.preservedAttachmentCount, 1);
+  assert.equal(context.deleted.length, 0);
+  assert.deepEqual((await context.api("/api/cases")).cases.map((record) => record.id), [last.id]);
+
+  const removedLast = await context.api(`/api/cases/${last.id}`, { method: "DELETE" });
+  assert.equal(removedLast.deletedAttachmentCount, 1);
+  assert.equal(context.deleted.length, 1);
+});
+
 test("renames cases and sorts important cases first and held cases last", async (t) => {
   const context = await setup();
   t.after(() => context.close());

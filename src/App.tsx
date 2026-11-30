@@ -113,6 +113,10 @@ function App() {
   const [searching, setSearching] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<CaseRecord | null>(null);
+  const [caseListPage, setCaseListPage] = useState(false);
+  const [caseListNotice, setCaseListNotice] = useState("");
+  const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
   const [auditChecklistOpen, setAuditChecklistOpen] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{ targetId: string; message: string } | null>(null);
   const [imagePreview, setImagePreview] = useState<{ filename: string; url: string; downloadUrl: string } | null>(null);
@@ -358,6 +362,7 @@ function App() {
     setError("");
     try {
       const result = await api<CaseResponse>(`/api/cases/${record.id}`);
+      setCaseListPage(false);
       setSelectedId(record.id);
       setSelectedCase(result.case);
       setSync(result.sync);
@@ -558,19 +563,57 @@ function App() {
     });
   }
 
-  async function renameCase(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedCase) return;
-    const form = new FormData(event.currentTarget);
+  async function updateCaseTitle(record: CaseRecord, title: string) {
     setBusy(true);
     setError("");
     try {
-      const result = await api<CaseResponse>(`/api/cases/${selectedCase.id}`, {
+      const result = await api<CaseResponse>(`/api/cases/${record.id}`, {
         method: "PATCH",
-        body: jsonBody({ title: form.get("title") }),
+        body: jsonBody({ title }),
       });
+      setCases((current) => [...current.map((item) => item.id === record.id ? result.case : item)]
+        .sort((a, b) => Number(Boolean(a.isOnHold)) - Number(Boolean(b.isOnHold)) ||
+          Number(Boolean(b.isImportant)) - Number(Boolean(a.isImportant)) ||
+          b.updatedAt.localeCompare(a.updatedAt)));
+      setSelectedCase((current) => current?.id === record.id ? result.case : current);
+      setSync(result.sync);
       setRenameOpen(false);
-      await refreshCases(result.case.id);
+      setRenameTarget(null);
+      setCaseListNotice(`已修改事项名称：${result.case.title}`);
+    } catch (reason) {
+      handleError(reason);
+      throw reason;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function renameCase(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const record = renameTarget ?? selectedCase;
+    if (!record) return;
+    const form = new FormData(event.currentTarget);
+    await updateCaseTitle(record, String(form.get("title") ?? ""));
+  }
+
+  async function updateRecordFlags(
+    record: CaseRecord,
+    patch: Pick<CaseRecord, "isImportant" | "isOnHold">,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<CaseResponse>(`/api/cases/${record.id}/flags`, {
+        method: "PATCH",
+        body: jsonBody(patch),
+      });
+      setCases((current) => [...current.map((item) => item.id === record.id ? result.case : item)]
+        .sort((a, b) => Number(Boolean(a.isOnHold)) - Number(Boolean(b.isOnHold)) ||
+          Number(Boolean(b.isImportant)) - Number(Boolean(a.isImportant)) ||
+          b.updatedAt.localeCompare(a.updatedAt)));
+      setSelectedCase((current) => current?.id === record.id ? result.case : current);
+      setSync(result.sync);
+      setCaseListNotice(`已更新“${result.case.title}”的置顶/置底状态`);
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -580,17 +623,38 @@ function App() {
 
   async function updateCaseFlags(patch: Partial<Pick<CaseRecord, "isImportant" | "isOnHold">>) {
     if (!selectedCase) return;
+    await updateRecordFlags(selectedCase, {
+      isImportant: patch.isOnHold === true ? false : patch.isImportant ?? Boolean(selectedCase.isImportant),
+      isOnHold: patch.isImportant === true ? false : patch.isOnHold ?? Boolean(selectedCase.isOnHold),
+    });
+  }
+
+  async function deleteRecords(records: CaseRecord[]) {
+    if (!records.length) return;
     setBusy(true);
     setError("");
     try {
-      const result = await api<CaseResponse>(`/api/cases/${selectedCase.id}/flags`, {
-        method: "PATCH",
-        body: jsonBody({
-          isImportant: patch.isOnHold === true ? false : patch.isImportant ?? Boolean(selectedCase.isImportant),
-          isOnHold: patch.isImportant === true ? false : patch.isOnHold ?? Boolean(selectedCase.isOnHold),
-        }),
-      });
-      await refreshCases(result.case.id);
+      const result = records.length === 1
+        ? await api<{ preservedAttachmentCount: number; cleanupErrors: string[]; sync: SyncStatus }>(`/api/cases/${records[0].id}`, {
+            method: "DELETE",
+          })
+        : await api<{ deletedCount: number; preservedAttachmentCount: number; cleanupErrors: string[]; sync: SyncStatus }>("/api/cases/bulk", {
+            method: "DELETE",
+            body: jsonBody({ caseIds: records.map((record) => record.id) }),
+          });
+      const deletedIds = new Set(records.map((record) => record.id));
+      setCases((current) => current.filter((record) => !deletedIds.has(record.id)));
+      setSelectedCase((current) => current && deletedIds.has(current.id) ? null : current);
+      setSelectedId((current) => current && deletedIds.has(current) ? null : current);
+      setSelectedCaseIds((current) => current.filter((id) => !deletedIds.has(id)));
+      setSync(result.sync);
+      if (result.cleanupErrors.length) {
+        setCaseListNotice(`已删除 ${records.length} 个事项，但有 ${result.cleanupErrors.length} 个附件未能清理，请检查 OSS。`);
+      } else if (result.preservedAttachmentCount) {
+        setCaseListNotice(`已删除 ${records.length} 个事项；${result.preservedAttachmentCount} 个仍被其他事项引用的附件已保留。`);
+      } else {
+        setCaseListNotice(`已删除 ${records.length} 个事项。`);
+      }
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -600,18 +664,64 @@ function App() {
 
   async function deleteCase() {
     if (!selectedCase || !window.confirm(`确定删除事项“${selectedCase.title}”？仍被其他事项引用的附件会保留在 OSS。`)) return;
+    await deleteRecords([selectedCase]);
+  }
+
+  async function deleteSelectedCases() {
+    const records = cases.filter((record) => selectedCaseIds.includes(record.id));
+    if (!records.length || !window.confirm(`确定批量删除选中的 ${records.length} 个事项？此操作不可撤销；仍被其他事项引用的附件会保留。`)) return;
+    await deleteRecords(records);
+  }
+
+  async function importCasesFromWorkbook(file: File) {
     setBusy(true);
     setError("");
+    setCaseListNotice("");
     try {
-      const result = await api<{ preservedAttachmentCount: number; cleanupErrors: string[] }>("/api/cases/" + selectedCase.id, {
-        method: "DELETE",
+      const XLSX = await import("xlsx");
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const sheetName = workbook.SheetNames[0];
+      if (!sheetName) throw new Error("Excel 文件中没有工作表");
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], {
+        header: 1,
+        defval: "",
+        blankrows: false,
       });
-      await refreshCases(null);
-      if (result.cleanupErrors.length) {
-        setError(`事项已删除，但有 ${result.cleanupErrors.length} 个未被引用的附件未能从 OSS 清理；可在 OSS 控制台检查。`);
-      } else if (result.preservedAttachmentCount) {
-        setError(`事项已删除；${result.preservedAttachmentCount} 个仍被其他事项引用的附件已保留。`);
+      const headers = rows[0]?.map((value) => String(value).trim()) ?? [];
+      const titleColumn = headers.indexOf("标题");
+      const projectColumn = headers.indexOf("项目名称/所在层级");
+      const drafterColumn = headers.indexOf("起草人");
+      if (titleColumn < 0 || projectColumn < 0 || drafterColumn < 0) {
+        throw new Error("表格必须包含“标题”“项目名称/所在层级”“起草人”三列");
       }
+      const readCell = (row: unknown[], column: number) => String(row[column] ?? "").trim();
+      let skippedBlankTitles = 0;
+      const importedCases = rows.slice(1).flatMap((row, index) => {
+        const title = readCell(row, titleColumn);
+        if (!title) {
+          skippedBlankTitles += 1;
+          return [];
+        }
+        if (title.length > 160) throw new Error(`Excel 第 ${index + 2} 行事项名称超过 160 个字符`);
+        const project = readCell(row, projectColumn);
+        const drafter = readCell(row, drafterColumn);
+        const source = `项目名称/所在层级：${project || "未填写"}；起草人：${drafter || "未填写"}`;
+        if (source.length > 2000) throw new Error(`Excel 第 ${index + 2} 行事项来源超过 2000 个字符`);
+        return [{ title, source, description: "" }];
+      });
+      if (importedCases.length === 0) throw new Error("没有可导入的事项：标题列均为空");
+      if (!window.confirm(`从“${file.name}”读取到 ${importedCases.length} 条事项${skippedBlankTitles ? `，另跳过 ${skippedBlankTitles} 行空标题` : ""}。确认批量导入吗？`)) return;
+      const result = await api<{ cases: CaseRecord[]; sync: SyncStatus }>("/api/cases/bulk", {
+        method: "POST",
+        body: jsonBody({ cases: importedCases }),
+      });
+      setCases((current) => [...current, ...result.cases]
+        .sort((a, b) => Number(Boolean(a.isOnHold)) - Number(Boolean(b.isOnHold)) ||
+          Number(Boolean(b.isImportant)) - Number(Boolean(a.isImportant)) ||
+          b.updatedAt.localeCompare(a.updatedAt)));
+      setSync(result.sync);
+      setSelectedCaseIds([]);
+      setCaseListNotice(`成功导入 ${result.cases.length} 条事项${skippedBlankTitles ? `；跳过 ${skippedBlankTitles} 行空标题` : ""}。`);
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -1007,6 +1117,7 @@ function App() {
           <span className={`sync-pill ${sync.status}`}><i />{statusLabel(sync.status)}</span>
           {(sync.status === "failed" || cases.some((record) => record.steps.some((step) => step.attachments.some((attachment) => attachment.syncStatus === "failed")))) && <button className="quiet-button" onClick={retrySync} disabled={busy}>重试同步</button>}
           {installPrompt && <button className="quiet-button" onClick={() => void installPrompt.prompt()}>安装应用</button>}
+          <button className={`quiet-button ${caseListPage ? "active" : ""}`} onClick={() => { setCaseListPage((current) => !current); setCaseListNotice(""); }}>{caseListPage ? "返回办理页面" : "事项列表"}</button>
           <button className="quiet-button" onClick={() => { setTodoEditing(null); setTodoOpen(true); }}>临时待办（{todos.filter((todo) => !todo.isCompleted).length}|{todos.filter((todo) => todo.isCompleted).length}）</button>
           <button className="quiet-button" onClick={() => setSettingsPage("procurement")}>采购路径设置</button>
           <button className="quiet-button" onClick={() => setSettingsPage("ai")}>AI 设置</button>
@@ -1063,7 +1174,27 @@ function App() {
 
         <section className="main-panel">
           {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
-          {!selectedCase ? (
+          {caseListPage ? (
+            <CaseListPage
+              cases={cases}
+              busy={busy}
+              online={online}
+              selectedCaseIds={selectedCaseIds}
+              notice={caseListNotice}
+              onDismissNotice={() => setCaseListNotice("")}
+              onSelectionChange={setSelectedCaseIds}
+              onDeleteSelected={() => void deleteSelectedCases()}
+              onDelete={(record) => {
+                if (window.confirm(`确定删除事项“${record.title}”？仍被其他事项引用的附件会保留。`)) {
+                  void deleteRecords([record]);
+                }
+              }}
+              onRename={(record, title) => updateCaseTitle(record, title)}
+              onFlags={(record, patch) => void updateRecordFlags(record, patch)}
+              onOpen={(record) => void selectCase(record)}
+              onImport={(file) => void importCasesFromWorkbook(file)}
+            />
+          ) : !selectedCase ? (
             <div className="welcome-panel">
               <div className="welcome-art"><span>01</span><span>02</span><span>03</span><b>→</b></div>
               <p className="eyebrow">规范记录 · 按序推进 · 人工确认</p>
@@ -1088,7 +1219,7 @@ function App() {
                   <div className="case-action-buttons">
                     <button className="secondary" onClick={() => setAuditChecklistOpen(true)}>生成送审清单</button>
                     <button className="secondary" disabled={busy || !online || !config?.aiEnabled || getCaseAttachments(selectedCase).length === 0} title={!config?.aiEnabled ? "请先配置 AI 服务" : getCaseAttachments(selectedCase).length === 0 ? "该事项暂无附件" : "综合解读此事项中的全部附件"} onClick={() => void analyzeWholeCase()}>{selectedCase.aiAnalysis ? "重新生成 AI 综合解读" : "AI 综合解读全部附件"}</button>
-                    <button className="secondary" disabled={busy || !online} onClick={() => setRenameOpen(true)}>修改名称</button>
+                    <button className="secondary" disabled={busy || !online} onClick={() => { setRenameTarget(selectedCase); setRenameOpen(true); }}>修改名称</button>
                     <button className="secondary" disabled={busy || !online} onClick={() => void updateCaseFlags({ isImportant: !selectedCase.isImportant })}>{selectedCase.isImportant ? "★ 已置顶" : "设为重要并置顶"}</button>
                     <button className="secondary" disabled={busy || !online} onClick={() => void updateCaseFlags({ isOnHold: !selectedCase.isOnHold })}>{selectedCase.isOnHold ? "恢复办理" : "设为搁置并置底"}</button>
                     <button className="danger-button" disabled={busy || !online} onClick={() => void deleteCase()}>删除事项</button>
@@ -1299,13 +1430,13 @@ function App() {
         </form>
       </div>}
 
-      {renameOpen && selectedCase && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenameOpen(false); }}>
+      {renameOpen && (renameTarget ?? selectedCase) && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setRenameOpen(false); setRenameTarget(null); } }}>
         <form className="modal-card" onSubmit={(event) => void renameCase(event)}>
-          <button type="button" className="modal-close" aria-label="关闭" onClick={() => setRenameOpen(false)}>×</button>
+          <button type="button" className="modal-close" aria-label="关闭" onClick={() => { setRenameOpen(false); setRenameTarget(null); }}>×</button>
           <p className="eyebrow">事项管理</p><h2>修改事项名称</h2>
-          <label>事项名称 <span className="required">*</span><input name="title" required maxLength={160} defaultValue={selectedCase.title} /></label>
+          <label>事项名称 <span className="required">*</span><input name="title" required maxLength={160} defaultValue={(renameTarget ?? selectedCase)?.title ?? ""} /></label>
           {error && <p className="error-text">{error}</p>}
-          <div className="modal-actions"><button type="button" className="secondary" onClick={() => setRenameOpen(false)}>取消</button><button className="primary" disabled={busy || !online}>{busy ? "正在保存…" : "保存名称"}</button></div>
+          <div className="modal-actions"><button type="button" className="secondary" onClick={() => { setRenameOpen(false); setRenameTarget(null); }}>取消</button><button className="primary" disabled={busy || !online}>{busy ? "正在保存…" : "保存名称"}</button></div>
         </form>
       </div>}
 
@@ -1395,6 +1526,134 @@ function App() {
           onClose={() => setAuditChecklistOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+function CaseListPage({
+  cases,
+  busy,
+  online,
+  selectedCaseIds,
+  notice,
+  onDismissNotice,
+  onSelectionChange,
+  onDeleteSelected,
+  onDelete,
+  onRename,
+  onFlags,
+  onOpen,
+  onImport,
+}: {
+  cases: CaseRecord[];
+  busy: boolean;
+  online: boolean;
+  selectedCaseIds: string[];
+  notice: string;
+  onDismissNotice: () => void;
+  onSelectionChange: (ids: string[]) => void;
+  onDeleteSelected: () => void;
+  onDelete: (record: CaseRecord) => void;
+  onRename: (record: CaseRecord, title: string) => Promise<void>;
+  onFlags: (record: CaseRecord, patch: Pick<CaseRecord, "isImportant" | "isOnHold">) => void;
+  onOpen: (record: CaseRecord) => void;
+  onImport: (file: File) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const filteredCases = cases.filter((record) =>
+    `${record.title}\n${record.source}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
+  const visibleIds = filteredCases.map((record) => record.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedCaseIds.includes(id));
+
+  function toggleCase(id: string) {
+    onSelectionChange(selectedCaseIds.includes(id)
+      ? selectedCaseIds.filter((selectedId) => selectedId !== id)
+      : [...selectedCaseIds, id]);
+  }
+
+  function toggleVisibleCases() {
+    onSelectionChange(allVisibleSelected
+      ? selectedCaseIds.filter((id) => !visibleIds.includes(id))
+      : [...new Set([...selectedCaseIds, ...visibleIds])]);
+  }
+
+  async function saveName(record: CaseRecord) {
+    await onRename(record, titleDraft);
+    setEditingId(null);
+    setTitleDraft("");
+  }
+
+  function chooseImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (file) onImport(file);
+  }
+
+  return (
+    <div className="case-list-page">
+      <div className="case-list-page-heading">
+        <div><p className="eyebrow">事项管理</p><h1>事项清单</h1><p>共 {cases.length} 项，可在此统一维护名称与列表状态。</p></div>
+      </div>
+      {notice && <div className="case-list-notice" role="status"><span>{notice}</span><button type="button" onClick={onDismissNotice}>关闭</button></div>}
+      <div className="case-list-toolbar">
+        <label className="case-list-search"><span>⌕</span><input aria-label="筛选事项" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="按事项名称或来源筛选" /></label>
+        <div className="case-list-actions">
+          <span className="case-selection-count">已选 {selectedCaseIds.length} 项</span>
+          <button type="button" className="danger-button" disabled={!online || busy || selectedCaseIds.length === 0} onClick={onDeleteSelected}>批量删除</button>
+          <label className={`secondary case-import-button ${!online || busy ? "disabled" : ""}`}>
+            批量导入 Excel
+            <input type="file" accept=".xlsx,.xls" disabled={!online || busy} onChange={chooseImportFile} />
+          </label>
+        </div>
+      </div>
+      <div className="case-table-wrap">
+        <table className="case-table">
+          <thead><tr>
+            <th className="case-select-column"><input type="checkbox" aria-label="选择当前筛选的全部事项" checked={allVisibleSelected} onChange={toggleVisibleCases} /></th>
+            <th>事项名称</th><th>事项来源</th><th>办理状态</th><th>置顶/置底</th><th>更新时间</th><th>操作</th>
+          </tr></thead>
+          <tbody>
+            {filteredCases.map((record) => {
+              const progress = getCaseProgress(record);
+              const category = getCaseCategory(record);
+              const categoryLabel = { pending: "未办理", handling: "办理中", completed: "已完成", held: "搁置" }[category];
+              return (
+                <tr key={record.id}>
+                  <td className="case-select-column"><input type="checkbox" aria-label={`选择事项：${record.title}`} checked={selectedCaseIds.includes(record.id)} onChange={() => toggleCase(record.id)} /></td>
+                  <td className="case-table-title">
+                    {editingId === record.id ? (
+                      <form className="case-title-editor" onSubmit={(event) => { event.preventDefault(); void saveName(record).catch(() => {}); }}>
+                        <input autoFocus aria-label="事项名称" required maxLength={160} value={titleDraft} onChange={(event) => setTitleDraft(event.target.value)} />
+                        <button type="submit" className="text-button" disabled={!online || busy || !titleDraft.trim()}>保存</button>
+                        <button type="button" className="text-button" onClick={() => setEditingId(null)}>取消</button>
+                      </form>
+                    ) : <strong>{record.title}</strong>}
+                  </td>
+                  <td className="case-table-source" title={record.source}>{record.source}</td>
+                  <td><span className={`case-status-pill ${category}`}>{categoryLabel}</span><small>{progress.done}/{progress.total} 步</small></td>
+                  <td className="case-table-flags">
+                    {record.isImportant && <span className="case-badge important">★ 置顶</span>}
+                    {record.isOnHold && <span className="case-badge on-hold">置底</span>}
+                    {!record.isImportant && !record.isOnHold && <span className="muted">—</span>}
+                  </td>
+                  <td>{formatTime(record.updatedAt)}</td>
+                  <td><div className="case-row-actions">
+                    <button type="button" className="text-button" disabled={!online || busy} onClick={() => onOpen(record)}>办理</button>
+                    <button type="button" className="text-button" disabled={!online || busy} onClick={() => { setEditingId(record.id); setTitleDraft(record.title); }}>改名</button>
+                    <button type="button" className="text-button" disabled={!online || busy} onClick={() => onFlags(record, { isImportant: !record.isImportant, isOnHold: false })}>{record.isImportant ? "取消置顶" : "置顶"}</button>
+                    <button type="button" className="text-button" disabled={!online || busy} onClick={() => onFlags(record, { isImportant: false, isOnHold: !record.isOnHold })}>{record.isOnHold ? "取消置底" : "置底"}</button>
+                    <button type="button" className="text-button danger-text" disabled={!online || busy} onClick={() => onDelete(record)}>删除</button>
+                  </div></td>
+                </tr>
+              );
+            })}
+            {filteredCases.length === 0 && <tr><td className="case-table-empty" colSpan={7}>{cases.length ? "没有符合筛选条件的事项" : "暂无事项，请导入 Excel 或新建事项"}</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

@@ -504,3 +504,50 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
   .audit-process-step { padding: 9px 10px; }
   .audit-checklist-document, .audit-checklist-document * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+.case-list-page { min-width: 0; padding: 28px 30px 36px; }
+.case-list-page-heading { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
+.case-list-page-heading h1 { margin: 0; color: #233a31; font-size: 25px; }
+.case-list-page-heading p:last-child { margin: 6px 0 0; color: #7d8b82; font-size: 14px; }
+.case-list-notice { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; padding: 11px 14px; border: 1px solid #d5e7d8; border-radius: 8px; color: #315848; background: #f0f7f1; }
+.case-list-notice button { border: 0; color: inherit; background: transparent; cursor: pointer; }
+.case-list-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 14px; }
+.case-list-search { width: min(100%, 360px); height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #dfe6df; border-radius: 8px; background: #fff; }
+.case-list-search span { color: #819087; font-size: 18px; }
+.case-list-search input { width: 100%; border: 0; outline: 0; color: #30463a; background: transparent; }
+.case-list-actions { display: flex; align-items: center; gap: 9px; }
+.case-selection-count { color: #748178; font-size: 13px; white-space: nowrap; }
+.case-import-button { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 0 13px; cursor: pointer; white-space: nowrap; }
+.case-import-button input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; }
+.case-import-button.disabled { opacity: .5; cursor: not-allowed; }
+.case-table-wrap { width: 100%; overflow: auto; border: 1px solid #e4eae3; border-radius: 9px; background: #fff; }
+.case-table { width: 100%; min-width: 980px; border-collapse: collapse; font-size: 13px; }
+.case-table th, .case-table td { padding: 11px 10px; border-bottom: 1px solid #edf0ec; text-align: left; vertical-align: middle; }
+.case-table th { position: sticky; top: 0; z-index: 1; color: #586a60; background: #f5f7f4; font-weight: 700; white-space: nowrap; }
+.case-table tbody tr:hover { background: #fafcf9; }
+.case-table tbody tr:last-child td { border-bottom: 0; }
+.case-table .case-select-column { width: 38px; text-align: center; }
+.case-table input[type="checkbox"] { width: 16px; height: 16px; accent-color: #42715a; cursor: pointer; }
+.case-table-title { min-width: 200px; max-width: 290px; color: #344c40; }
+.case-table-title strong { overflow-wrap: anywhere; }
+.case-table-source { max-width: 250px; overflow: hidden; color: #718078; text-overflow: ellipsis; white-space: nowrap; }
+.case-table td:nth-child(4) { min-width: 90px; }
+.case-table td:nth-child(4) small { display: block; margin-top: 4px; color: #87948c; }
+.case-status-pill { display: inline-block; padding: 3px 7px; border-radius: 12px; color: #52665a; background: #eef2ed; white-space: nowrap; }
+.case-status-pill.handling { color: #315848; background: #e8f2eb; }
+.case-status-pill.completed { color: #52665a; background: #eef1ee; }
+.case-status-pill.held { color: #8a6532; background: #fbf2df; }
+.case-table-flags { min-width: 85px; }
+.case-table-flags .case-badge { margin: 2px; }
+.case-row-actions { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.case-row-actions .text-button { padding: 3px 0; font-size: 12px; }
+.case-title-editor { display: flex; align-items: center; gap: 6px; }
+.case-title-editor input { min-width: 100px; width: 100%; height: 32px; padding: 0 7px; border: 1px solid #cbd9ce; border-radius: 5px; }
+.case-table-empty { padding: 40px !important; color: #87938c; text-align: center !important; }
+
+@media (max-width: 760px) {
+  .case-list-page { padding: 20px 14px; }
+  .case-list-toolbar { align-items: stretch; flex-direction: column; }
+  .case-list-search { width: 100%; }
+  .case-list-actions { flex-wrap: wrap; }
+}

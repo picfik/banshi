@@ -566,6 +566,83 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     addAudit("case_created", record.id);
     return { case: publicCase(record), sync: await save() };
   }
+  if (segments.length === 3 && segments[2] === "bulk" && method === "POST") {
+    if (!Array.isArray(body.cases) || body.cases.length < 1 || body.cases.length > 500) {
+      error(400, "INVALID_CASE_BATCH", "批量导入需包含 1 至 500 条事项");
+    }
+    const inputs = body.cases.map((candidate, index) => {
+      if (!candidate || typeof candidate !== "object") error(400, "INVALID_CASE_BATCH", `第 ${index + 1} 条事项格式无效`);
+      const item = candidate as Record<string, unknown>;
+      if (typeof item.title !== "string" || !item.title.trim() || item.title.trim().length > 160) {
+        error(400, "INVALID_TITLE", `第 ${index + 1} 条事项名称必填且不能超过 160 个字符`);
+      }
+      if (typeof item.source !== "string" || !item.source.trim() || item.source.trim().length > 2000) {
+        error(400, "INVALID_SOURCE", `第 ${index + 1} 条事项来源必填且不能超过 2000 个字符`);
+      }
+      if (item.description !== undefined && (typeof item.description !== "string" || item.description.length > 5000)) {
+        error(400, "INVALID_DESCRIPTION", `第 ${index + 1} 条事项说明不能超过 5000 个字符`);
+      }
+      return {
+        title: item.title,
+        source: item.source,
+        description: (item.description as string | undefined) ?? "",
+      };
+    });
+    const previousCases = currentData().cases;
+    const auditLength = currentData().audit.length;
+    const records = inputs.map(createRecord);
+    currentData().cases = [...previousCases, ...records];
+    records.forEach((record) => addAudit("case_created", record.id, { import: "bulk" }));
+    try {
+      const sync = await save();
+      return { cases: records.map(publicCase), sync };
+    } catch (reason) {
+      currentData().cases = previousCases;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (segments.length === 3 && segments[2] === "bulk" && method === "DELETE") {
+    if (!Array.isArray(body.caseIds) || body.caseIds.length < 1 || body.caseIds.length > 500 ||
+      body.caseIds.some((id) => typeof id !== "string" || !id)) {
+      error(400, "INVALID_CASE_BATCH", "批量删除需提供 1 至 500 个有效事项编号");
+    }
+    const caseIds = [...new Set(body.caseIds as string[])];
+    if (caseIds.length !== body.caseIds.length) error(400, "INVALID_CASE_BATCH", "批量删除事项编号不能重复");
+    const records = caseIds.map(getCase);
+    const removedIds = new Set(caseIds);
+    const keys = [...new Set(records.flatMap((record) => allStoredAttachments(record).map((item) => item.objectKey)))];
+    const remaining = currentData().cases.filter((record) => !removedIds.has(record.id));
+    const removableKeys = keys.filter((key) => !remaining.some((record) =>
+      allStoredAttachments(record).some((item) => item.objectKey === key),
+    ));
+    const previousCases = currentData().cases;
+    const auditLength = currentData().audit.length;
+    currentData().cases = remaining;
+    records.forEach((record) => addAudit("case_deleted", record.id, { preservedSharedAttachments: keys.length - removableKeys.length, bulk: true }));
+    let sync: SyncStatus;
+    try {
+      sync = await save();
+    } catch (reason) {
+      currentData().cases = previousCases;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+    const cleanupErrors: string[] = [];
+    for (const key of removableKeys) {
+      try {
+        await getOssClient().delete(key);
+      } catch (reason) {
+        cleanupErrors.push(`${key}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      }
+    }
+    return {
+      deletedCount: records.length,
+      preservedAttachmentCount: keys.length - removableKeys.length,
+      cleanupErrors,
+      sync,
+    };
+  }
   if (segments.length === 3 && method === "DELETE") {
     const record = getCase(segments[2]);
     const keys = [...new Set(allStoredAttachments(record).map((item) => item.objectKey))];
