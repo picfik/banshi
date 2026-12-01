@@ -813,14 +813,24 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (typeof title !== "string" || !title.trim() || title.trim().length > 160) error(400, "INVALID_TITLE", "事项名称必填且不能超过 160 个字符");
     if (typeof source !== "string" || !source.trim() || source.trim().length > 2000) error(400, "INVALID_SOURCE", "事项来源必填且不能超过 2000 个字符");
     if (typeof description !== "string" || description.length > 5000) error(400, "INVALID_DESCRIPTION", "事项说明不能超过 5000 个字符");
+    const normalizedTitle = title.trim();
+    const allowedDuplicateTitles = body.allowDuplicateTitles;
+    if (allowedDuplicateTitles !== undefined &&
+      (!Array.isArray(allowedDuplicateTitles) || allowedDuplicateTitles.some((item) => typeof item !== "string"))) {
+      error(400, "INVALID_DUPLICATE_CONFIRMATION", "同名事项确认格式无效");
+    }
+    if (!allowedDuplicateTitles?.includes(normalizedTitle) &&
+      currentData().cases.some((record) => record.title.trim() === normalizedTitle)) {
+      error(409, "DUPLICATE_CASE_TITLE", `数据库中已存在同名事项“${normalizedTitle}”。`);
+    }
     const record = createRecord({ title, source, description });
     currentData().cases.push(record);
     addAudit("case_created", record.id);
     return { case: publicCase(record), sync: await save() };
   }
   if (segments.length === 3 && segments[2] === "bulk" && method === "POST") {
-    if (!Array.isArray(body.cases) || body.cases.length < 1 || body.cases.length > 500) {
-      error(400, "INVALID_CASE_BATCH", "批量导入需包含 1 至 500 条事项");
+    if (!Array.isArray(body.cases) || body.cases.length < 1) {
+      error(400, "INVALID_CASE_BATCH", "批量导入至少需包含 1 条事项");
     }
     const inputs = body.cases.map((candidate, index) => {
       if (!candidate || typeof candidate !== "object") error(400, "INVALID_CASE_BATCH", `第 ${index + 1} 条事项格式无效`);
@@ -841,6 +851,24 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       };
     });
     const previousCases = currentData().cases;
+    const allowedDuplicateTitles = body.allowDuplicateTitles;
+    if (allowedDuplicateTitles !== undefined &&
+      (!Array.isArray(allowedDuplicateTitles) || allowedDuplicateTitles.some((item) => typeof item !== "string"))) {
+      error(400, "INVALID_DUPLICATE_CONFIRMATION", "同名事项确认格式无效");
+    }
+    const existingTitles = new Set(previousCases.map((record) => record.title.trim()));
+    const seenTitles = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const item of inputs) {
+      const title = item.title.trim();
+      if ((existingTitles.has(title) || seenTitles.has(title)) && !allowedDuplicateTitles?.includes(title)) {
+        duplicates.add(title);
+      }
+      seenTitles.add(title);
+    }
+    if (duplicates.size) {
+      error(409, "DUPLICATE_CASE_TITLE", `数据库或本次导入中已存在同名事项：${[...duplicates].map((title) => `“${title}”`).join("、")}。`);
+    }
     const auditLength = currentData().audit.length;
     const records = inputs.map(createRecord);
     currentData().cases = [...previousCases, ...records];

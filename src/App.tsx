@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from "react";
 import JSZip from "jszip";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
-import { api, getAttachmentUrl, jsonBody } from "./api";
+import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, analyzeAttachment, analyzeCaseAttachments, getDefaultAiPreferences, type AiPreferences } from "./ai";
 import type { Attachment, CaseRecord, HandlingPath, LibraryFile, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
@@ -344,17 +344,25 @@ function App() {
   async function createCase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const payload = {
+      title: form.get("title"),
+      source: form.get("source"),
+      description: form.get("description"),
+    };
     setBusy(true);
     setError("");
     try {
-      const result = await api<CaseResponse>("/api/cases", {
-        method: "POST",
-        body: jsonBody({
-          title: form.get("title"),
-          source: form.get("source"),
-          description: form.get("description"),
-        }),
-      });
+      let result: CaseResponse;
+      try {
+        result = await api<CaseResponse>("/api/cases", { method: "POST", body: jsonBody(payload) });
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || reason.code !== "DUPLICATE_CASE_TITLE") throw reason;
+        if (!window.confirm(`${reason.message}\n\n仍要新增这个事项吗？`)) return;
+        result = await api<CaseResponse>("/api/cases", {
+          method: "POST",
+          body: jsonBody({ ...payload, allowDuplicateTitles: [String(payload.title).trim()] }),
+        });
+      }
       setCreateOpen(false);
       await refreshCases(result.case.id);
     } catch (reason) {
@@ -681,6 +689,7 @@ function App() {
   }
 
   async function importCasesFromWorkbook(file: File) {
+    let importedCount = 0;
     setBusy(true);
     setError("");
     setCaseListNotice("");
@@ -717,19 +726,63 @@ function App() {
         return [{ title, source, description: "" }];
       });
       if (importedCases.length === 0) throw new Error("没有可导入的事项：标题列均为空");
-      if (!window.confirm(`从“${file.name}”读取到 ${importedCases.length} 条事项${skippedBlankTitles ? `，另跳过 ${skippedBlankTitles} 行空标题` : ""}。确认批量导入吗？`)) return;
-      const result = await api<{ cases: CaseRecord[]; sync: SyncStatus }>("/api/cases/bulk", {
-        method: "POST",
-        body: jsonBody({ cases: importedCases }),
-      });
-      setCases((current) => [...current, ...result.cases]
-        .sort((a, b) => Number(Boolean(a.isOnHold)) - Number(Boolean(b.isOnHold)) ||
-          Number(Boolean(b.isImportant)) - Number(Boolean(a.isImportant)) ||
-          b.updatedAt.localeCompare(a.updatedAt)));
-      setSync(result.sync);
+      const existingTitles = new Set(cases.map((record) => record.title.trim()));
+      const seenTitles = new Set<string>();
+      const approvedCases: typeof importedCases = [];
+      const approvedDuplicateTitles = new Set<string>();
+      let skippedDuplicateTitles = 0;
+      for (const item of importedCases) {
+        const title = item.title.trim();
+        const duplicate = existingTitles.has(title) || seenTitles.has(title);
+        seenTitles.add(title);
+        if (duplicate && !window.confirm(`数据库或本次导入中已有同名事项“${title}”。仍要新增这一条吗？`)) {
+          skippedDuplicateTitles += 1;
+          continue;
+        }
+        if (duplicate) approvedDuplicateTitles.add(title);
+        approvedCases.push(item);
+      }
+      if (approvedCases.length === 0) {
+        setCaseListNotice(`没有导入事项${skippedDuplicateTitles ? `；已跳过 ${skippedDuplicateTitles} 条同名事项` : ""}。`);
+        return;
+      }
+      if (!window.confirm(`从“${file.name}”读取到 ${approvedCases.length} 条待导入事项${skippedBlankTitles ? `，另跳过 ${skippedBlankTitles} 行空标题` : ""}${skippedDuplicateTitles ? `、${skippedDuplicateTitles} 条未获确认的同名事项` : ""}。确认批量导入吗？`)) return;
+      let latestSync: SyncStatus | null = null;
+      let cancelledAfterDuplicateConflict = false;
+      for (let start = 0; start < approvedCases.length; start += 100) {
+        const batch = approvedCases.slice(start, start + 100);
+        const batchTitles = [...new Set(batch.map((item) => item.title.trim()))];
+        const approvedBatchDuplicateTitles = batchTitles.filter((title) => approvedDuplicateTitles.has(title));
+        let result: { cases: CaseRecord[]; sync: SyncStatus };
+        try {
+          result = await api<{ cases: CaseRecord[]; sync: SyncStatus }>("/api/cases/bulk", {
+            method: "POST",
+            body: jsonBody({ cases: batch, allowDuplicateTitles: approvedBatchDuplicateTitles }),
+          });
+        } catch (reason) {
+          if (!(reason instanceof ApiError) || reason.code !== "DUPLICATE_CASE_TITLE") throw reason;
+          if (!window.confirm(`${reason.message}\n\n仍要导入这一批中的同名事项吗？`)) {
+            cancelledAfterDuplicateConflict = true;
+            break;
+          }
+          result = await api<{ cases: CaseRecord[]; sync: SyncStatus }>("/api/cases/bulk", {
+            method: "POST",
+            body: jsonBody({ cases: batch, allowDuplicateTitles: batchTitles }),
+          });
+        }
+        importedCount += result.cases.length;
+        latestSync = result.sync;
+        setCases((current) => [...current, ...result.cases]
+          .sort((a, b) => Number(Boolean(a.isOnHold)) - Number(Boolean(b.isOnHold)) ||
+            Number(Boolean(b.isImportant)) - Number(Boolean(a.isImportant)) ||
+            b.updatedAt.localeCompare(a.updatedAt)));
+        setSync(result.sync);
+      }
+      if (!latestSync) return;
       setSelectedCaseIds([]);
-      setCaseListNotice(`成功导入 ${result.cases.length} 条事项${skippedBlankTitles ? `；跳过 ${skippedBlankTitles} 行空标题` : ""}。`);
+      setCaseListNotice(`${cancelledAfterDuplicateConflict ? "已取消后续批次，" : ""}成功导入 ${importedCount} 条事项${skippedBlankTitles ? `；跳过 ${skippedBlankTitles} 行空标题` : ""}${skippedDuplicateTitles ? `；跳过 ${skippedDuplicateTitles} 条未获确认的同名事项` : ""}。`);
     } catch (reason) {
+      if (importedCount > 0) setCaseListNotice(`导入过程中发生错误，已成功导入 ${importedCount} 条事项。`);
       handleError(reason);
     } finally {
       setBusy(false);

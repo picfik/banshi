@@ -328,7 +328,7 @@ export async function createApp({
   const stages = getStageConfig(env.WORKFLOW_STAGES_JSON);
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "256kb" }));
+  app.use(express.json({ limit: "10mb" }));
   app.use("/api", (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     next();
@@ -490,7 +490,7 @@ export async function createApp({
   });
 
   app.post("/api/cases", async (req, res) => {
-    const { title, source, description = "" } = req.body ?? {};
+    const { title, source, description = "", allowDuplicateTitles } = req.body ?? {};
     if (typeof title !== "string" || !title.trim() || title.trim().length > 160) {
       return sendError(res, 400, "INVALID_TITLE", "事项名称必填且不能超过 160 个字符");
     }
@@ -500,21 +500,35 @@ export async function createApp({
     if (typeof description !== "string" || description.length > 5000) {
       return sendError(res, 400, "INVALID_DESCRIPTION", "事项说明不能超过 5000 个字符");
     }
+    if (allowDuplicateTitles !== undefined &&
+      (!Array.isArray(allowDuplicateTitles) || allowDuplicateTitles.some((item) => typeof item !== "string"))) {
+      return sendError(res, 400, "INVALID_DUPLICATE_CONFIRMATION", "同名事项确认格式无效");
+    }
     const record = createCaseRecord({ title, source, description }, stages);
+    let duplicateFound = false;
     await dataStore.transaction(async (data) => {
+      const normalizedTitle = record.title;
+      if (!allowDuplicateTitles?.includes(normalizedTitle) &&
+        data.cases.some((item) => item.title.trim() === normalizedTitle)) {
+        duplicateFound = true;
+        return;
+      }
       record.createdBy = req.username;
       data.cases.push(record);
       addAudit(data, req.username, "case_created", record.id);
       await dataStore.save();
       await syncJson();
     });
+    if (duplicateFound) {
+      return sendError(res, 409, "DUPLICATE_CASE_TITLE", `数据库中已存在同名事项“${record.title}”。`);
+    }
     res.status(201).json({ case: publicCase(record), sync: publicSync(dataStore.data.sync, dataStore.data) });
   });
 
   app.post("/api/cases/bulk", async (req, res) => {
     const inputs = req.body?.cases;
-    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 500) {
-      return sendError(res, 400, "INVALID_CASE_BATCH", "批量导入需包含 1 至 500 条事项");
+    if (!Array.isArray(inputs) || inputs.length < 1) {
+      return sendError(res, 400, "INVALID_CASE_BATCH", "批量导入至少需包含 1 条事项");
     }
     for (const [index, item] of inputs.entries()) {
       if (!item || typeof item !== "object" ||
@@ -528,12 +542,32 @@ export async function createApp({
         return sendError(res, 400, "INVALID_DESCRIPTION", `第 ${index + 1} 条事项说明不能超过 5000 个字符`);
       }
     }
+    if (req.body.allowDuplicateTitles !== undefined &&
+      (!Array.isArray(req.body.allowDuplicateTitles) || req.body.allowDuplicateTitles.some((item) => typeof item !== "string"))) {
+      return sendError(res, 400, "INVALID_DUPLICATE_CONFIRMATION", "同名事项确认格式无效");
+    }
+    const allowedDuplicateTitles = new Set(req.body.allowDuplicateTitles ?? []);
     const records = inputs.map((item) => createCaseRecord({
       title: item.title,
       source: item.source,
       description: item.description ?? "",
     }, stages));
+    let duplicateTitles = [];
     await dataStore.transaction(async (data) => {
+      const existingTitles = new Set(data.cases.map((record) => record.title.trim()));
+      const seenTitles = new Set();
+      const duplicates = new Set();
+      for (const record of records) {
+        const title = record.title.trim();
+        if ((existingTitles.has(title) || seenTitles.has(title)) && !allowedDuplicateTitles.has(title)) {
+          duplicates.add(title);
+        }
+        seenTitles.add(title);
+      }
+      if (duplicates.size) {
+        duplicateTitles = [...duplicates];
+        return;
+      }
       for (const record of records) {
         record.createdBy = req.username;
         data.cases.push(record);
@@ -542,6 +576,14 @@ export async function createApp({
       await dataStore.save();
       await syncJson();
     });
+    if (duplicateTitles.length) {
+      return sendError(
+        res,
+        409,
+        "DUPLICATE_CASE_TITLE",
+        `数据库或本次导入中已存在同名事项：${duplicateTitles.map((title) => `“${title}”`).join("、")}。`,
+      );
+    }
     res.status(201).json({
       cases: records.map(publicCase),
       sync: publicSync(dataStore.data.sync, dataStore.data),

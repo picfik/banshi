@@ -173,6 +173,45 @@ test("bulk imports cases and safely deletes selected records", async (t) => {
   assert.equal(context.deleted.length, 1);
 });
 
+test("OSS API accepts imports over 500 and rejects unconfirmed duplicate titles", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+
+  const first = await context.api("/api/cases", {
+    method: "POST",
+    body: JSON.stringify({ title: "同名事项", source: "已有来源" }),
+  });
+  assert.ok(first.case.id);
+
+  await assert.rejects(
+    context.api("/api/cases", {
+      method: "POST",
+      body: JSON.stringify({ title: "同名事项", source: "新增来源" }),
+    }),
+    (error) => error.status === 409 && error.code === "DUPLICATE_CASE_TITLE",
+  );
+  const confirmed = await context.api("/api/cases", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "同名事项",
+      source: "新增来源",
+      allowDuplicateTitles: ["同名事项"],
+    }),
+  });
+  assert.ok(confirmed.case.id);
+
+  const imported = await context.api("/api/cases/bulk", {
+    method: "POST",
+    body: JSON.stringify({
+      cases: Array.from({ length: 501 }, (_, index) => ({
+        title: `批量事项${index + 1}`,
+        source: "批量导入来源",
+      })),
+    }),
+  });
+  assert.equal(imported.cases.length, 501);
+});
+
 test("renames cases and sorts important cases first and held cases last", async (t) => {
   const context = await setup();
   t.after(() => context.close());

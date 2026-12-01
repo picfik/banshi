@@ -41,6 +41,7 @@ async function newCase(agent) {
     title: "测试事项",
     source: "工作交办",
     description: "虚构的测试记录",
+    allowDuplicateTitles: ["测试事项"],
   });
   assert.equal(response.status, 201);
   return response.body.case;
@@ -180,6 +181,57 @@ test("bulk creates and deletes cases with validation and attachment cleanup", as
   assert.equal(singleDelete.status, 200);
   assert.equal(singleDelete.body.deletedCount, 1);
   assert.equal(context.dataStore.data.cases.length, 0);
+});
+
+test("unlimited case imports allow duplicate titles only after explicit confirmation", async (t) => {
+  const context = await setup();
+  t.after(() => rm(context.directory, { recursive: true, force: true }));
+
+  const first = await context.agent.post("/api/cases").send({
+    title: "同名事项",
+    source: "已有来源",
+  });
+  assert.equal(first.status, 201);
+
+  const duplicate = await context.agent.post("/api/cases").send({
+    title: "同名事项",
+    source: "新增来源",
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error.code, "DUPLICATE_CASE_TITLE");
+  assert.equal(context.dataStore.data.cases.length, 1);
+
+  const confirmed = await context.agent.post("/api/cases").send({
+    title: "同名事项",
+    source: "新增来源",
+    allowDuplicateTitles: ["同名事项"],
+  });
+  assert.equal(confirmed.status, 201);
+
+  const cases = Array.from({ length: 501 }, (_, index) => ({
+    title: `批量事项${index + 1}`,
+    source: "批量导入来源",
+  }));
+  const imported = await context.agent.post("/api/cases/bulk").send({ cases });
+  assert.equal(imported.status, 201);
+  assert.equal(imported.body.cases.length, 501);
+
+  const duplicateBatch = await context.agent.post("/api/cases/bulk").send({
+    cases: [
+      { title: "同名事项", source: "已有名称" },
+      { title: "同名事项", source: "同批次重复" },
+    ],
+  });
+  assert.equal(duplicateBatch.status, 409);
+  const confirmedBatch = await context.agent.post("/api/cases/bulk").send({
+    cases: [
+      { title: "同名事项", source: "已有名称" },
+      { title: "同名事项", source: "同批次重复" },
+    ],
+    allowDuplicateTitles: ["同名事项"],
+  });
+  assert.equal(confirmedBatch.status, 201);
+  assert.equal(confirmedBatch.body.cases.length, 2);
 });
 
 test("saves case-wide AI analyses and rejects malformed analysis payloads", async (t) => {
