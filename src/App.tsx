@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import type { ChangeEvent, FocusEvent, FormEvent } from "react";
 import JSZip from "jszip";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
@@ -1784,13 +1784,52 @@ function NotebookPage({
   const [contentDraft, setContentDraft] = useState(() => notes[0]?.content ?? "");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
+  const [saveRetry, setSaveRetry] = useState(0);
+  const lastAttemptedDraft = useRef<string | null>(null);
   const selectedNote = notes.find((note) => note.id === selectedId) ?? null;
   const isDirty = selectedNote
     ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content
     : Boolean(titleDraft || contentDraft);
+  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft]);
   const filteredNotes = notes.filter((note) =>
     `${note.title}\n${note.content}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
+
+  const saveDraft = useCallback(() => {
+    if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
+    lastAttemptedDraft.current = draftSignature;
+    setNotice("正在自动保存…");
+    void (async () => {
+      if (selectedNote) {
+        setNotice(await onUpdate(selectedNote, titleDraft.trim(), contentDraft)
+          ? "已自动保存"
+          : "自动保存失败，可点击重试");
+        return;
+      }
+      const note = await onCreate(titleDraft.trim(), contentDraft);
+      if (!note) {
+        setNotice("自动保存失败，可点击重试");
+        return;
+      }
+      setSelectedId(note.id);
+      setTitleDraft(note.title);
+      setContentDraft(note.content);
+      setNotice("已自动保存");
+    })();
+  }, [busy, contentDraft, draftSignature, isDirty, onCreate, onUpdate, online, selectedNote, titleDraft]);
+
+  useEffect(() => {
+    if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
+    const timer = window.setTimeout(saveDraft, 700);
+    return () => window.clearTimeout(timer);
+  }, [busy, draftSignature, isDirty, online, saveDraft, saveRetry, titleDraft]);
+
+  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) {
+    const editor = event.currentTarget.closest(".notebook-editor");
+    if (event.relatedTarget instanceof Node && editor?.contains(event.relatedTarget)) return;
+    if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".notebook-heading")) return;
+    saveDraft();
+  }
 
   function chooseNote(note: Note) {
     if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并切换吗？")) return;
@@ -1808,21 +1847,10 @@ function NotebookPage({
     setNotice("");
   }
 
-  async function saveNote(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const title = titleDraft.trim();
-    if (!title) return;
-    if (selectedNote) {
-      if (await onUpdate(selectedNote, title, contentDraft)) setNotice("已保存到在线笔记");
-      return;
-    }
-    const note = await onCreate(title, contentDraft);
-    if (note) {
-      setSelectedId(note.id);
-      setTitleDraft(note.title);
-      setContentDraft(note.content);
-      setNotice("笔记已创建并同步");
-    }
+  function retrySave() {
+    lastAttemptedDraft.current = null;
+    setNotice("");
+    setSaveRetry((current) => current + 1);
   }
 
   async function removeNote() {
@@ -1846,7 +1874,7 @@ function NotebookPage({
           <label className="case-list-search"><span>⌕</span><input aria-label="搜索笔记" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索笔记" /></label>
           <div className="notebook-list">
             {filteredNotes.map((note) => (
-              <button type="button" key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`} onClick={() => chooseNote(note)}>
+              <button type="button" key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`} disabled={busy} onClick={() => chooseNote(note)}>
                 <strong>{note.title}</strong>
                 <span>{note.content.trim().slice(0, 70) || "暂无内容"}</span>
                 <small>{formatTime(note.updatedAt)}</small>
@@ -1855,21 +1883,21 @@ function NotebookPage({
             {filteredNotes.length === 0 && <p className="notebook-empty">{notes.length ? "没有匹配的笔记" : "还没有笔记，点击“新建笔记”开始记录。"}</p>}
           </div>
         </aside>
-        <form className="notebook-editor" onSubmit={(event) => void saveNote(event)}>
+        <div className="notebook-editor">
           <label className="field-label" htmlFor="note-title">标题</label>
-          <input id="note-title" required maxLength={120} value={titleDraft} disabled={!online || busy} onChange={(event) => setTitleDraft(event.target.value)} placeholder="给这篇笔记起个标题" />
+          <input id="note-title" maxLength={120} value={titleDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setTitleDraft(event.target.value); setNotice(""); }} placeholder="给这篇笔记起个标题" />
           <label className="field-label" htmlFor="note-content">内容</label>
-          <textarea id="note-content" rows={18} maxLength={20000} value={contentDraft} disabled={!online || busy} onChange={(event) => setContentDraft(event.target.value)} placeholder="在这里记录你的想法、备忘或草稿…" />
+          <textarea id="note-content" rows={18} maxLength={20000} value={contentDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setContentDraft(event.target.value); setNotice(""); }} placeholder="在这里记录你的想法、备忘或草稿…" />
           <div className="notebook-editor-foot">
             <span>{selectedNote ? `上次更新：${formatTime(selectedNote.updatedAt)}` : "新笔记"} · {contentDraft.length}/20000</span>
             <div>
               {notice && <span role="status">{notice}</span>}
+              {notice.includes("失败") && <button type="button" className="text-button" disabled={!online || busy} onClick={retrySave}>重试</button>}
               {selectedNote && <button type="button" className="danger-button" disabled={!online || busy} onClick={() => void removeNote()}>删除</button>}
-              <button type="submit" className="primary" disabled={!online || busy || !titleDraft.trim() || !isDirty}>{busy ? "正在同步…" : selectedNote ? "保存修改" : "保存笔记"}</button>
             </div>
           </div>
           {!online && <p className="hint-text">离线时无法保存笔记；请恢复网络后重试。</p>}
-        </form>
+        </div>
       </div>
       <p className="notebook-storage-note">笔记与事项数据保存在同一 OSS 数据对象中。此应用不提供笔记独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
     </div>

@@ -951,20 +951,26 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     }
   }
   if (segments.length === 3 && segments[2] === "bulk" && method === "DELETE") {
-    if (!Array.isArray(body.caseIds) || body.caseIds.length < 1 || body.caseIds.length > 500 ||
+    if (!Array.isArray(body.caseIds) || body.caseIds.length < 1 ||
       body.caseIds.some((id) => typeof id !== "string" || !id)) {
-      error(400, "INVALID_CASE_BATCH", "批量删除需提供 1 至 500 个有效事项编号");
+      error(400, "INVALID_CASE_BATCH", "批量删除需提供至少一个有效事项编号");
     }
     const caseIds = [...new Set(body.caseIds as string[])];
     if (caseIds.length !== body.caseIds.length) error(400, "INVALID_CASE_BATCH", "批量删除事项编号不能重复");
-    const records = caseIds.map(getCase);
+    const recordsById = new Map(currentData().cases.map((record) => [record.id, record]));
+    const records = caseIds.map((id) => {
+      const record = recordsById.get(id);
+      if (!record) error(404, "CASE_NOT_FOUND", "未找到该事项");
+      return record;
+    });
     const removedIds = new Set(caseIds);
     const keys = [...new Set(records.flatMap((record) => allStoredAttachments(record).map((item) => item.objectKey)))];
     const remaining = currentData().cases.filter((record) => !removedIds.has(record.id));
-    const removableKeys = keys.filter((key) =>
-      !remaining.some((record) => allStoredAttachments(record).some((item) => item.objectKey === key)) &&
-      !currentData().library.some((item) => item.objectKey === key),
-    );
+    const remainingKeys = new Set(remaining.flatMap((record) =>
+      allStoredAttachments(record).map((item) => item.objectKey),
+    ));
+    const libraryKeys = new Set(currentData().library.map((item) => item.objectKey));
+    const removableKeys = keys.filter((key) => !remainingKeys.has(key) && !libraryKeys.has(key));
     const previousCases = currentData().cases;
     const auditLength = currentData().audit.length;
     currentData().cases = remaining;

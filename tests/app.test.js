@@ -232,6 +232,13 @@ test("unlimited case imports allow duplicate titles only after explicit confirma
   });
   assert.equal(confirmedBatch.status, 201);
   assert.equal(confirmedBatch.body.cases.length, 2);
+
+  const deleted = await context.agent.delete("/api/cases/bulk").send({
+    caseIds: imported.body.cases.map((record) => record.id),
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.deletedCount, 501);
+  assert.equal(context.dataStore.data.cases.length, 4);
 });
 
 test("saves case-wide AI analyses and rejects malformed analysis payloads", async (t) => {

@@ -338,17 +338,16 @@ export async function createApp({
   const getCase = (id) => dataStore.data.cases.find((record) => record.id === id);
   const getStep = (record, stepId) => record.steps.find((step) => step.id === stepId);
 
-  async function deleteCases(caseIds, username) {
-    const records = caseIds.map((id) => getCase(id));
-    const removedIds = new Set(caseIds);
+  async function deleteCases(records, username) {
+    const removedIds = new Set(records.map((record) => record.id));
     const keys = [...new Set(records.flatMap((record) => allAttachments(record).map((item) => item.objectKey)))];
     const remaining = dataStore.data.cases.filter((record) => !removedIds.has(record.id));
     const remainingFiles = [...remaining.flatMap(allAttachments), ...(dataStore.data.library ?? [])];
-    const removableKeys = keys.filter((key) => !remainingFiles.some((item) => item.objectKey === key));
+    const remainingKeys = new Set(remainingFiles.map((item) => item.objectKey));
+    const removableKeys = keys.filter((key) => !remainingKeys.has(key));
+    const remainingLocalPaths = new Set(remainingFiles.map((item) => item.localPath).filter(Boolean));
     const localPaths = [...new Set(records.flatMap((record) => allAttachments(record)
-      .map((item) => item.localPath).filter(Boolean)))].filter((localPath) =>
-      !remainingFiles.some((item) => item.localPath === localPath),
-    );
+      .map((item) => item.localPath).filter(Boolean)))].filter((localPath) => !remainingLocalPaths.has(localPath));
     await dataStore.transaction(async (data) => {
       data.cases = remaining;
       records.forEach((record) => addAudit(data, username, "case_deleted", record.id, {
@@ -592,21 +591,25 @@ export async function createApp({
 
   app.delete("/api/cases/bulk", async (req, res) => {
     const caseIds = req.body?.caseIds;
-    if (!Array.isArray(caseIds) || caseIds.length < 1 || caseIds.length > 500 ||
+    if (!Array.isArray(caseIds) || caseIds.length < 1 ||
       caseIds.some((id) => typeof id !== "string" || !id)) {
-      return sendError(res, 400, "INVALID_CASE_BATCH", "批量删除需提供 1 至 500 个有效事项编号");
+      return sendError(res, 400, "INVALID_CASE_BATCH", "批量删除需提供至少一个有效事项编号");
     }
     if (new Set(caseIds).size !== caseIds.length) {
       return sendError(res, 400, "INVALID_CASE_BATCH", "批量删除事项编号不能重复");
     }
-    if (caseIds.some((id) => !getCase(id))) return sendError(res, 404, "CASE_NOT_FOUND", "部分事项不存在，未执行批量删除");
-    const result = await deleteCases(caseIds, req.username);
+    const recordsById = new Map(dataStore.data.cases.map((record) => [record.id, record]));
+    if (caseIds.some((id) => !recordsById.has(id))) {
+      return sendError(res, 404, "CASE_NOT_FOUND", "部分事项不存在，未执行批量删除");
+    }
+    const result = await deleteCases(caseIds.map((id) => recordsById.get(id)), req.username);
     res.json(result);
   });
 
   app.delete("/api/cases/:caseId", async (req, res) => {
-    if (!getCase(req.params.caseId)) return sendError(res, 404, "CASE_NOT_FOUND", "未找到该事项");
-    const result = await deleteCases([req.params.caseId], req.username);
+    const record = getCase(req.params.caseId);
+    if (!record) return sendError(res, 404, "CASE_NOT_FOUND", "未找到该事项");
+    const result = await deleteCases([record], req.username);
     res.json(result);
   });
 

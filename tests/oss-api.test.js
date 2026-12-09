@@ -235,7 +235,7 @@ test("bulk imports cases and safely deletes selected records", async (t) => {
   assert.equal(context.deleted.length, 1);
 });
 
-test("OSS API accepts imports over 500 and rejects unconfirmed duplicate titles", async (t) => {
+test("OSS API imports and deletes more than 500 cases", async (t) => {
   const context = await setup();
   t.after(() => context.close());
 
@@ -272,6 +272,12 @@ test("OSS API accepts imports over 500 and rejects unconfirmed duplicate titles"
     }),
   });
   assert.equal(imported.cases.length, 501);
+  const deleted = await context.api("/api/cases/bulk", {
+    method: "DELETE",
+    body: JSON.stringify({ caseIds: imported.cases.map((record) => record.id) }),
+  });
+  assert.equal(deleted.deletedCount, 501);
+  assert.equal((await context.api("/api/cases")).cases.length, 2);
 });
 
 test("renames cases and sorts important cases first and held cases last", async (t) => {
