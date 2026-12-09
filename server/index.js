@@ -204,7 +204,7 @@ function publicLibraryFile(file) {
 function validateProcurementModes(input) {
   const defaults = getDefaultProcurementModes();
   if (!Array.isArray(input) || input.length !== defaults.length) {
-    return { error: "必须为四种采购模式分别配置步骤" };
+    return { error: `必须为全部 ${defaults.length} 种采购模式分别配置步骤` };
   }
   const supplied = new Map(input.map((mode) => [mode?.id, mode]));
   if (supplied.size !== defaults.length || defaults.some((mode) => !supplied.has(mode.id))) {

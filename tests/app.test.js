@@ -66,6 +66,23 @@ test("business APIs require an authenticated session", async (t) => {
   assert.equal(response.body.error.code, "UNAUTHENTICATED");
 });
 
+test("migrates existing procurement settings with the protocol purchase mode", async (t) => {
+  const context = await setup();
+  t.after(() => rm(context.directory, { recursive: true, force: true }));
+
+  context.dataStore.data.settings.procurementModes = context.dataStore.data.settings.procurementModes
+    .filter((mode) => mode.id !== "protocol-purchase");
+  await context.dataStore.save();
+
+  const migratedStore = createDataStore(path.join(context.directory, "cases.json"));
+  await migratedStore.load();
+  const modes = migratedStore.data.settings.procurementModes;
+  assert.equal(modes.length, 5);
+  assert.ok(modes.some((mode) => mode.id === "protocol-purchase" && mode.steps.length > 0));
+  const persisted = JSON.parse(await readFile(path.join(context.directory, "cases.json"), "utf8"));
+  assert.equal(persisted.settings.procurementModes.length, 5);
+});
+
 test("temporary todos support create, update, delete and validation", async (t) => {
   const context = await setup();
   t.after(() => rm(context.directory, { recursive: true, force: true }));
@@ -376,7 +393,9 @@ test("procurement mode steps are configurable, snapshotted, and server-enforced 
   t.after(() => rm(context.directory, { recursive: true, force: true }));
 
   const settings = await context.agent.get("/api/settings/procurement");
-  assert.equal(settings.body.modes.length, 4);
+  assert.equal(settings.body.modes.length, 5);
+  const config = await context.agent.get("/api/config");
+  assert.ok(config.body.handlingPaths.some((path) => path.id === "protocol-purchase" && path.title === "协议采购"));
   const customized = settings.body.modes.map((mode) => ({
     ...mode,
     steps: mode.id === "direct-delegation"
@@ -411,6 +430,24 @@ test("procurement mode steps are configurable, snapshotted, and server-enforced 
   const detail = await context.agent.get(`/api/cases/${record.id}`);
   const procurementSteps = detail.body.case.steps.find((step) => step.id === "process-handle").procurementSteps;
   assert.equal(procurementSteps.length, 2);
+
+  const protocolCase = await newCase(context.agent);
+  for (const [stepId, note] of [
+    ["source-register", "登记来源"],
+    ["source-verify", "核实事项"],
+  ]) {
+    assert.equal((await context.agent.patch(`/api/cases/${protocolCase.id}/steps/${stepId}`).send({ note })).status, 200);
+    assert.equal((await context.agent.post(`/api/cases/${protocolCase.id}/steps/${stepId}/complete`).send({})).status, 200);
+  }
+  await context.agent.patch(`/api/cases/${protocolCase.id}/steps/process-assign`).send({
+    note: "已明确承办安排",
+    handlingPath: "protocol-purchase",
+  });
+  assert.equal((await context.agent.post(`/api/cases/${protocolCase.id}/steps/process-assign/complete`).send({})).status, 200);
+  const protocolDetail = await context.agent.get(`/api/cases/${protocolCase.id}`);
+  const protocolSteps = protocolDetail.body.case.steps.find((step) => step.id === "process-handle").procurementSteps;
+  assert.equal(protocolSteps.length, 1);
+  assert.equal(protocolSteps[0].title, "协议采购自定义步骤");
 
   const skipped = await context.agent
     .post(`/api/cases/${record.id}/procurement-steps/${procurementSteps[1].id}/complete`)

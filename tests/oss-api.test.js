@@ -110,6 +110,40 @@ test("reuses matching attachments and preserves shared OSS objects", async (t) =
   assert.equal(context.deleted.length, 1);
 });
 
+test("adds protocol procurement mode to legacy OSS settings and allows custom steps", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const oldModeIds = ["direct-delegation", "inquiry-comparison", "open-tender", "reverse-auction"];
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    settings: {
+      procurementModes: oldModeIds.map((id) => ({
+        id,
+        title: id,
+        steps: [{ id: `${id}-1`, title: "原有步骤", guidance: "保留旧配置" }],
+      })),
+      ai: { provider: "aliyun", apiKey: "", model: "qwen-plus" },
+    },
+  })], { type: "application/json" }));
+
+  const config = await context.api("/api/config");
+  assert.ok(config.handlingPaths.some((path) => path.id === "protocol-purchase" && path.title === "协议采购"));
+  const protocolMode = config.procurementModes.find((mode) => mode.id === "protocol-purchase");
+  assert.ok(protocolMode.steps.length > 0);
+
+  const customized = config.procurementModes.map((mode) => mode.id === "protocol-purchase"
+    ? { ...mode, steps: [{ title: "本单位协议流程", guidance: "按制度办理" }] }
+    : mode);
+  const saved = await context.api("/api/settings/procurement", {
+    method: "PUT",
+    body: JSON.stringify({ modes: customized }),
+  });
+  assert.equal(saved.modes.length, 5);
+  assert.equal(saved.modes.find((mode) => mode.id === "protocol-purchase").steps[0].title, "本单位协议流程");
+});
+
 test("does not delete attachments when case deletion fails to sync", async (t) => {
   const context = await setup();
   t.after(() => context.close());

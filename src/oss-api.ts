@@ -57,6 +57,7 @@ const handlingPaths: HandlingPath[] = [
   { id: "inquiry-comparison", title: "询价比价", procurement: true },
   { id: "open-tender", title: "公开招标", procurement: true },
   { id: "reverse-auction", title: "反向竞价", procurement: true },
+  { id: "protocol-purchase", title: "协议采购", procurement: true },
 ];
 const defaultModes: ProcurementMode[] = [
   { id: "direct-delegation", title: "直接委托", steps: [
@@ -89,6 +90,13 @@ const defaultModes: ProcurementMode[] = [
     { id: "auction-result", title: "确认竞价结果并履行审批", guidance: "记录结果核对、确认和审批情况。" },
     { id: "auction-contract", title: "签订合同或订单", guidance: "记录合同或订单办理情况。" },
     { id: "auction-acceptance", title: "验收并归档办理材料", guidance: "记录验收、资料归档和后续事项。" },
+  ] },
+  { id: "protocol-purchase", title: "协议采购", steps: [
+    { id: "protocol-need", title: "核对需求与协议适用范围", guidance: "记录采购需求、协议适用范围及核对依据。" },
+    { id: "protocol-verify", title: "核验协议文本及供应商信息", guidance: "记录协议内容、有效信息及供应商核验情况。" },
+    { id: "protocol-approval", title: "履行内部审批并确认采购事项", guidance: "记录本单位审批及采购事项确认情况。" },
+    { id: "protocol-order", title: "签署采购订单或合同", guidance: "记录订单或合同办理情况及相关材料。" },
+    { id: "protocol-acceptance", title: "验收并归档办理材料", guidance: "记录验收、资料归档和后续事项。" },
   ] },
 ];
 
@@ -174,6 +182,11 @@ async function ensureLoaded(): Promise<void> {
         });
         remote.settings.ai ??= getDefaultAiPreferences();
         if (!Array.isArray(remote.settings.procurementModes)) throw new Error("OSS 采购路径配置无效");
+        for (const mode of defaultModes) {
+          if (!remote.settings.procurementModes.some((configured) => configured?.id === mode.id)) {
+            remote.settings.procurementModes.push(structuredClone(mode));
+          }
+        }
         if (!isAiPreferences(remote.settings.ai)) throw new Error("OSS AI 服务配置无效");
         remote.cases.forEach((record) => {
           record.isOnHold = Boolean(record.isOnHold);
@@ -426,7 +439,7 @@ function parseJsonBody(options: RequestInit): Record<string, unknown> {
 }
 
 function validateModes(input: unknown): ProcurementMode[] {
-  if (!Array.isArray(input) || input.length !== defaultModes.length) return error(400, "INVALID_PROCUREMENT_SETTINGS", "必须为四种采购模式分别配置步骤");
+  if (!Array.isArray(input) || input.length !== defaultModes.length) return error(400, "INVALID_PROCUREMENT_SETTINGS", `必须为全部 ${defaultModes.length} 种采购模式分别配置步骤`);
   const supplied = new Map(input.map((mode) => [(mode as ProcurementMode)?.id, mode as ProcurementMode]));
   if (supplied.size !== defaultModes.length || defaultModes.some((mode) => !supplied.has(mode.id))) {
     return error(400, "INVALID_PROCUREMENT_SETTINGS", "采购模式配置不完整或包含重复模式");

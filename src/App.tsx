@@ -2427,7 +2427,7 @@ function ProcurementSettings({
   return (
     <main className="settings-page">
       <div className="settings-heading">
-        <div><p className="eyebrow">办理流程设置</p><h1>采购模式步骤</h1><p>分别设置四种采购模式的步骤、提示和先后顺序。保存后新选该模式的事项使用新配置；已开始办理的事项保留原步骤快照。</p></div>
+        <div><p className="eyebrow">办理流程设置</p><h1>采购模式步骤</h1><p>分别设置五种采购模式的步骤、提示和先后顺序。保存后新选该模式的事项使用新配置；已开始办理的事项保留原步骤快照。</p></div>
         <button className="secondary" onClick={onCancel}>返回事项台账</button>
       </div>
       <div className="settings-caution"><strong>请先核对单位制度</strong><span>以下为可编辑的示例流程，不代表法定、统一或本单位正式要求。请由负责人员按现行制度配置并审核后再用于实际事项。</span></div>
@@ -2456,7 +2456,7 @@ function ProcurementSettings({
             </section>
           ))}
         </div>
-        <div className="settings-footer"><p>每种采购模式至少保留 1 步，每种最多 50 步。只有当前步骤填写记录并标记完成后，系统才会开放下一步。</p><div><button type="button" className="secondary" onClick={onCancel}>取消</button><button className="primary" disabled={busy || !online}>{busy ? "正在保存…" : "保存四种模式设置"}</button></div></div>
+        <div className="settings-footer"><p>每种采购模式至少保留 1 步，每种最多 50 步。只有当前步骤填写记录并标记完成后，系统才会开放下一步。</p><div><button type="button" className="secondary" onClick={onCancel}>取消</button><button className="primary" disabled={busy || !online}>{busy ? "正在保存…" : "保存五种模式设置"}</button></div></div>
       </form>
     </main>
   );
