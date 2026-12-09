@@ -24,6 +24,7 @@ type SearchResult = {
   field: string;
   snippet: string;
 };
+type NotebookLaunch = { noteId: string | null; caseId: string | null };
 type ConfigResponse = {
   username: string;
   stages: Stage[];
@@ -42,6 +43,22 @@ const AI_SUPPORTED_EXTENSIONS = new Set([
   ".odp", ".odt", ".ods", ".rtf", ".html", ".htm", ".xml",
 ]);
 const ATTACHMENT_ACCEPT = [...SUPPORTED_ATTACHMENT_EXTENSIONS, "image/*"].join(",");
+
+function getNotebookLaunch(): NotebookLaunch | null {
+  const params = new URLSearchParams(window.location.search);
+  const noteId = params.get("notebookNote");
+  const caseId = params.get("notebookCase");
+  return noteId || caseId ? { noteId, caseId } : null;
+}
+
+function getNotebookUrl(noteId: string | null, caseId: string): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("notebookNote");
+  url.searchParams.delete("notebookCase");
+  if (noteId) url.searchParams.set("notebookNote", noteId);
+  url.searchParams.set("notebookCase", caseId);
+  return url.toString();
+}
 
 function isAiSupportedAttachment(attachment: Attachment): boolean {
   const extension = attachment.filename.slice(attachment.filename.lastIndexOf(".")).toLowerCase();
@@ -96,6 +113,7 @@ function escapeHtml(value: string): string {
 }
 
 function App() {
+  const [notebookLaunch] = useState(getNotebookLaunch);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -121,7 +139,7 @@ function App() {
   const [caseListNotice, setCaseListNotice] = useState("");
   const [libraryFiles, setLibraryFiles] = useState<LibraryFile[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [notebookPage, setNotebookPage] = useState(false);
+  const [notebookPage, setNotebookPage] = useState(() => notebookLaunch !== null);
   const [libraryNotice, setLibraryNotice] = useState("");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
   const [auditChecklistOpen, setAuditChecklistOpen] = useState(false);
@@ -165,6 +183,10 @@ function App() {
   const selectedHandlingPath = config?.handlingPaths.find((path) =>
     path.id === (activeStep?.id === "process-assign" ? pathDraft : selectedCase?.handlingPath),
   );
+  const associatedNote = selectedCase
+    ? notes.filter((note) => note.caseId === selectedCase.id)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0] ?? null
+    : null;
 
   const handleError = useCallback((reason: unknown) => {
     setError(reason instanceof Error ? reason.message : "操作失败，请重试");
@@ -921,6 +943,15 @@ function App() {
     }
   }
 
+  function openNotebookWindow(noteId: string | null, caseId: string) {
+    const noteWindow = window.open(getNotebookUrl(noteId, caseId), "_blank");
+    if (!noteWindow) {
+      setError("浏览器阻止了笔记窗口，请允许此页面打开弹出窗口后重试");
+      return;
+    }
+    noteWindow.opener = null;
+  }
+
   async function updateNote(note: Note, title: string, content: string, caseId: string | null): Promise<boolean> {
     setBusy(true);
     setError("");
@@ -1396,6 +1427,8 @@ function App() {
             <NotebookPage
               notes={notes}
               cases={cases}
+              initialNoteId={notebookLaunch?.noteId ?? null}
+              initialCaseId={notebookLaunch?.caseId ?? null}
               busy={busy}
               online={online}
               onCreate={createNote}
@@ -1457,6 +1490,7 @@ function App() {
                     <span>整体进度</span>
                   </div>
                   <div className="case-action-buttons">
+                    <button className="secondary" onClick={() => openNotebookWindow(associatedNote?.id ?? null, selectedCase.id)}>{associatedNote ? "关联笔记" : "添加笔记"}</button>
                     <button className="secondary" onClick={() => setAuditChecklistOpen(true)}>生成送审清单</button>
                     <button className="secondary" disabled={busy || !online || !config?.aiEnabled || getCaseAttachments(selectedCase).length === 0} title={!config?.aiEnabled ? "请先配置 AI 服务" : getCaseAttachments(selectedCase).length === 0 ? "该事项暂无附件" : "综合解读此事项中的全部附件"} onClick={() => void analyzeWholeCase()}>{selectedCase.aiAnalysis ? "重新生成 AI 综合解读" : "AI 综合解读全部附件"}</button>
                     <button className="secondary" disabled={busy || !online} onClick={() => { setRenameTarget(selectedCase); setRenameOpen(true); }}>修改名称</button>
@@ -1773,6 +1807,8 @@ function App() {
 function NotebookPage({
   notes,
   cases,
+  initialNoteId,
+  initialCaseId,
   busy,
   online,
   onCreate,
@@ -1781,16 +1817,21 @@ function NotebookPage({
 }: {
   notes: Note[];
   cases: CaseRecord[];
+  initialNoteId: string | null;
+  initialCaseId: string | null;
   busy: boolean;
   online: boolean;
   onCreate: (title: string, content: string, caseId: string | null) => Promise<Note | null>;
   onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
   onDelete: (note: Note) => Promise<boolean>;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(() => notes[0]?.id ?? null);
-  const [titleDraft, setTitleDraft] = useState(() => notes[0]?.title ?? "");
-  const [contentDraft, setContentDraft] = useState(() => notes[0]?.content ?? "");
-  const [caseIdDraft, setCaseIdDraft] = useState(() => notes[0]?.caseId ?? "");
+  const initialNote = initialNoteId
+    ? notes.find((note) => note.id === initialNoteId) ?? null
+    : initialCaseId ? null : notes[0] ?? null;
+  const [selectedId, setSelectedId] = useState<string | null>(() => initialNote?.id ?? null);
+  const [titleDraft, setTitleDraft] = useState(() => initialNote?.title ?? "");
+  const [contentDraft, setContentDraft] = useState(() => initialNote?.content ?? "");
+  const [caseIdDraft, setCaseIdDraft] = useState(() => initialNote?.caseId ?? initialCaseId ?? "");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [saveRetry, setSaveRetry] = useState(0);
@@ -1857,7 +1898,7 @@ function NotebookPage({
     setSelectedId(null);
     setTitleDraft("");
     setContentDraft("");
-    setCaseIdDraft("");
+    setCaseIdDraft(initialCaseId ?? "");
     setNotice("");
   }
 
