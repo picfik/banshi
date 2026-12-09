@@ -5,7 +5,7 @@ import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, analyzeAttachment, analyzeCaseAttachments, getDefaultAiPreferences, type AiPreferences } from "./ai";
-import type { Attachment, CaseRecord, HandlingPath, LibraryFile, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import type { Attachment, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -120,6 +120,8 @@ function App() {
   const [libraryPage, setLibraryPage] = useState(false);
   const [caseListNotice, setCaseListNotice] = useState("");
   const [libraryFiles, setLibraryFiles] = useState<LibraryFile[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [notebookPage, setNotebookPage] = useState(false);
   const [libraryNotice, setLibraryNotice] = useState("");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
   const [auditChecklistOpen, setAuditChecklistOpen] = useState(false);
@@ -199,6 +201,8 @@ function App() {
       setTodos(todoResult.todos);
       const libraryResult = await api<{ files: LibraryFile[] }>("/api/library");
       setLibraryFiles(libraryResult.files);
+      const noteResult = await api<{ notes: Note[] }>("/api/notes");
+      setNotes(noteResult.notes);
       await refreshCases(null);
       setError("");
     } catch (reason) {
@@ -893,6 +897,60 @@ function App() {
     }
   }
 
+  async function createNote(title: string, content: string): Promise<Note | null> {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ note: Note; sync: SyncStatus }>("/api/notes", {
+        method: "POST",
+        body: jsonBody({ title, content }),
+      });
+      setNotes((current) => [result.note, ...current]);
+      setSync(result.sync);
+      return result.note;
+    } catch (reason) {
+      handleError(reason);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateNote(note: Note, title: string, content: string): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ note: Note; sync: SyncStatus }>(`/api/notes/${note.id}`, {
+        method: "PATCH",
+        body: jsonBody({ title, content }),
+      });
+      setNotes((current) => [result.note, ...current.filter((item) => item.id !== note.id)]);
+      setSync(result.sync);
+      return true;
+    } catch (reason) {
+      handleError(reason);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteNote(note: Note): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ sync: SyncStatus }>(`/api/notes/${note.id}`, { method: "DELETE" });
+      setNotes((current) => current.filter((item) => item.id !== note.id));
+      setSync(result.sync);
+      return true;
+    } catch (reason) {
+      handleError(reason);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function toggleTodoCompleted(todo: TemporaryTodo) {
     setBusy(true);
     setError("");
@@ -1270,8 +1328,9 @@ function App() {
             libraryFiles.some((file) => file.syncStatus === "failed")) &&
             <button className="quiet-button" onClick={retrySync} disabled={busy}>重试同步</button>}
           {installPrompt && <button className="quiet-button" onClick={() => void installPrompt.prompt()}>安装应用</button>}
-          <button className={`quiet-button ${caseListPage ? "active" : ""}`} onClick={() => { setCaseListPage((current) => !current); setLibraryPage(false); setCaseListNotice(""); }}>{caseListPage ? "返回办理页面" : "事项列表"}</button>
-          <button className={`quiet-button ${libraryPage ? "active" : ""}`} onClick={() => { setLibraryPage((current) => !current); setCaseListPage(false); setLibraryNotice(""); }}>{libraryPage ? "返回办理页面" : "文件库"}</button>
+          <button className={`quiet-button ${caseListPage ? "active" : ""}`} onClick={() => { setCaseListPage((current) => !current); setLibraryPage(false); setNotebookPage(false); setCaseListNotice(""); }}>{caseListPage ? "返回办理页面" : "事项列表"}</button>
+          <button className={`quiet-button ${libraryPage ? "active" : ""}`} onClick={() => { setLibraryPage((current) => !current); setCaseListPage(false); setNotebookPage(false); setLibraryNotice(""); }}>{libraryPage ? "返回办理页面" : "文件库"}</button>
+          <button className={`quiet-button ${notebookPage ? "active" : ""}`} onClick={() => { setNotebookPage((current) => !current); setCaseListPage(false); setLibraryPage(false); }}>{notebookPage ? "返回工作台" : "在线笔记"}</button>
           <button className="quiet-button" onClick={() => { setTodoEditing(null); setTodoOpen(true); }}>临时待办（{todos.filter((todo) => !todo.isCompleted).length}|{todos.filter((todo) => todo.isCompleted).length}）</button>
           <button className="quiet-button" onClick={() => setSettingsPage("procurement")}>采购路径设置</button>
           <button className="quiet-button" onClick={() => setSettingsPage("ai")}>AI 设置</button>
@@ -1279,8 +1338,8 @@ function App() {
         </div>
       </header>
 
-      <main className="workspace">
-        <aside className="sidebar">
+      <main className={notebookPage ? "workspace notebook-workspace" : "workspace"}>
+        {!notebookPage && <aside className="sidebar">
           <div className="sidebar-head">
             <div><p className="eyebrow">工作事项</p><h2>事项台账</h2></div>
             <button aria-label="新建事项" className="icon-button" disabled={!online} onClick={() => setCreateOpen(true)}>＋</button>
@@ -1324,11 +1383,20 @@ function App() {
             </>
           )}
           <button className="audit-link" onClick={() => void showAudit()}>查看操作审计记录 <span>↗</span></button>
-        </aside>
+        </aside>}
 
-        <section className="main-panel">
+        <section className={notebookPage ? "main-panel notebook-main-panel" : "main-panel"}>
           {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
-          {libraryPage ? (
+          {notebookPage ? (
+            <NotebookPage
+              notes={notes}
+              busy={busy}
+              online={online}
+              onCreate={createNote}
+              onUpdate={updateNote}
+              onDelete={deleteNote}
+            />
+          ) : libraryPage ? (
             <FileLibraryPage
               files={libraryFiles}
               busy={busy}
@@ -1692,6 +1760,118 @@ function App() {
           onClose={() => setAuditChecklistOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+function NotebookPage({
+  notes,
+  busy,
+  online,
+  onCreate,
+  onUpdate,
+  onDelete,
+}: {
+  notes: Note[];
+  busy: boolean;
+  online: boolean;
+  onCreate: (title: string, content: string) => Promise<Note | null>;
+  onUpdate: (note: Note, title: string, content: string) => Promise<boolean>;
+  onDelete: (note: Note) => Promise<boolean>;
+}) {
+  const [selectedId, setSelectedId] = useState<string | null>(() => notes[0]?.id ?? null);
+  const [titleDraft, setTitleDraft] = useState(() => notes[0]?.title ?? "");
+  const [contentDraft, setContentDraft] = useState(() => notes[0]?.content ?? "");
+  const [query, setQuery] = useState("");
+  const [notice, setNotice] = useState("");
+  const selectedNote = notes.find((note) => note.id === selectedId) ?? null;
+  const isDirty = selectedNote
+    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content
+    : Boolean(titleDraft || contentDraft);
+  const filteredNotes = notes.filter((note) =>
+    `${note.title}\n${note.content}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
+
+  function chooseNote(note: Note) {
+    if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并切换吗？")) return;
+    setSelectedId(note.id);
+    setTitleDraft(note.title);
+    setContentDraft(note.content);
+    setNotice("");
+  }
+
+  function startNote() {
+    if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并新建吗？")) return;
+    setSelectedId(null);
+    setTitleDraft("");
+    setContentDraft("");
+    setNotice("");
+  }
+
+  async function saveNote(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = titleDraft.trim();
+    if (!title) return;
+    if (selectedNote) {
+      if (await onUpdate(selectedNote, title, contentDraft)) setNotice("已保存到在线笔记");
+      return;
+    }
+    const note = await onCreate(title, contentDraft);
+    if (note) {
+      setSelectedId(note.id);
+      setTitleDraft(note.title);
+      setContentDraft(note.content);
+      setNotice("笔记已创建并同步");
+    }
+  }
+
+  async function removeNote() {
+    if (!selectedNote || !window.confirm(`确定删除笔记“${selectedNote.title}”吗？此操作无法撤销。`)) return;
+    if (!await onDelete(selectedNote)) return;
+    const nextNote = notes.find((note) => note.id !== selectedNote.id) ?? null;
+    setSelectedId(nextNote?.id ?? null);
+    setTitleDraft(nextNote?.title ?? "");
+    setContentDraft(nextNote?.content ?? "");
+    setNotice("笔记已删除");
+  }
+
+  return (
+    <div className="notebook-page">
+      <header className="notebook-heading">
+        <div><p className="eyebrow">跨设备同步 · OSS 在线存储</p><h1>在线笔记</h1><p>记录临时想法与工作备忘；保存后可在其他已连接此数据空间的设备刷新查看。</p></div>
+        <button type="button" className="primary" disabled={!online || busy} onClick={startNote}>＋ 新建笔记</button>
+      </header>
+      <div className="notebook-layout">
+        <aside className="notebook-list-panel">
+          <label className="case-list-search"><span>⌕</span><input aria-label="搜索笔记" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索笔记" /></label>
+          <div className="notebook-list">
+            {filteredNotes.map((note) => (
+              <button type="button" key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`} onClick={() => chooseNote(note)}>
+                <strong>{note.title}</strong>
+                <span>{note.content.trim().slice(0, 70) || "暂无内容"}</span>
+                <small>{formatTime(note.updatedAt)}</small>
+              </button>
+            ))}
+            {filteredNotes.length === 0 && <p className="notebook-empty">{notes.length ? "没有匹配的笔记" : "还没有笔记，点击“新建笔记”开始记录。"}</p>}
+          </div>
+        </aside>
+        <form className="notebook-editor" onSubmit={(event) => void saveNote(event)}>
+          <label className="field-label" htmlFor="note-title">标题</label>
+          <input id="note-title" required maxLength={120} value={titleDraft} disabled={!online || busy} onChange={(event) => setTitleDraft(event.target.value)} placeholder="给这篇笔记起个标题" />
+          <label className="field-label" htmlFor="note-content">内容</label>
+          <textarea id="note-content" rows={18} maxLength={20000} value={contentDraft} disabled={!online || busy} onChange={(event) => setContentDraft(event.target.value)} placeholder="在这里记录你的想法、备忘或草稿…" />
+          <div className="notebook-editor-foot">
+            <span>{selectedNote ? `上次更新：${formatTime(selectedNote.updatedAt)}` : "新笔记"} · {contentDraft.length}/20000</span>
+            <div>
+              {notice && <span role="status">{notice}</span>}
+              {selectedNote && <button type="button" className="danger-button" disabled={!online || busy} onClick={() => void removeNote()}>删除</button>}
+              <button type="submit" className="primary" disabled={!online || busy || !titleDraft.trim() || !isDirty}>{busy ? "正在同步…" : selectedNote ? "保存修改" : "保存笔记"}</button>
+            </div>
+          </div>
+          {!online && <p className="hint-text">离线时无法保存笔记；请恢复网络后重试。</p>}
+        </form>
+      </div>
+      <p className="notebook-storage-note">笔记与事项数据保存在同一 OSS 数据对象中。此应用不提供笔记独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
     </div>
   );
 }

@@ -128,6 +128,68 @@ test("does not delete attachments when case deletion fails to sync", async (t) =
   assert.equal(context.deleted.length, 0);
 });
 
+test("online notes support validated create, update and delete with OSS persistence", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+
+  assert.deepEqual((await context.api("/api/notes")).notes, []);
+  await assert.rejects(
+    context.api("/api/notes", {
+      method: "POST",
+      body: JSON.stringify({ title: " ", content: "" }),
+    }),
+    (error) => error.status === 400 && error.code === "INVALID_NOTE_TITLE",
+  );
+  await assert.rejects(
+    context.api("/api/notes", {
+      method: "POST",
+      body: JSON.stringify({ title: "超长内容", content: "a".repeat(20001) }),
+    }),
+    (error) => error.status === 400 && error.code === "INVALID_NOTE_CONTENT",
+  );
+
+  const created = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "  工作备忘  ", content: "第一行\n第二行" }),
+  });
+  assert.equal(created.note.title, "工作备忘");
+  assert.equal(created.note.content, "第一行\n第二行");
+  assert.equal(created.sync.status, "success");
+
+  const updated = await context.api(`/api/notes/${created.note.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title: "更新后的备忘" }),
+  });
+  assert.equal(updated.note.title, "更新后的备忘");
+  assert.equal((await context.api("/api/notes")).notes[0].content, "第一行\n第二行");
+
+  const removed = await context.api(`/api/notes/${created.note.id}`, { method: "DELETE" });
+  assert.equal(removed.sync.status, "success");
+  assert.deepEqual((await context.api("/api/notes")).notes, []);
+});
+
+test("failed note sync rolls back the in-memory note change", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const created = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "保留在云端", content: "内容" }),
+  });
+
+  context.setFailDataWrites(true);
+  await assert.rejects(
+    context.api(`/api/notes/${created.note.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title: "未同步修改", content: "新内容" }),
+    }),
+    (error) => error.code === "OSS_SYNC_FAILED",
+  );
+  context.setFailDataWrites(false);
+  const notes = await context.api("/api/notes");
+  assert.equal(notes.notes[0].title, "保留在云端");
+  assert.equal(notes.notes[0].content, "内容");
+});
+
 test("bulk imports cases and safely deletes selected records", async (t) => {
   const context = await setup();
   t.after(() => context.close());

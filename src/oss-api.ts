@@ -1,4 +1,4 @@
-import type { Analysis, CaseRecord, HandlingPath, LibraryFile, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
+import type { Analysis, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -26,6 +26,7 @@ type StoredData = {
   version: 1;
   cases: StoredCase[];
   todos: TemporaryTodo[];
+  notes: Note[];
   library: StoredLibraryFile[];
   audit: AuditEntry[];
   settings: { procurementModes: ProcurementMode[]; ai: AiPreferences };
@@ -104,6 +105,7 @@ function newData(): StoredData {
     version: 1,
     cases: [],
     todos: [],
+    notes: [],
     library: [],
     audit: [],
     settings: { procurementModes: structuredClone(defaultModes), ai: getDefaultAiPreferences() },
@@ -158,6 +160,8 @@ async function ensureLoaded(): Promise<void> {
           todo.isCompleted = Boolean(todo.isCompleted);
           todo.completedAt = todo.completedAt ?? null;
         });
+        if (remote.notes === undefined) remote.notes = [];
+        if (!Array.isArray(remote.notes)) throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
         remote.settings.ai ??= getDefaultAiPreferences();
         if (!Array.isArray(remote.settings.procurementModes)) throw new Error("OSS 采购路径配置无效");
         if (!isAiPreferences(remote.settings.ai)) throw new Error("OSS AI 服务配置无效");
@@ -554,6 +558,70 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       a.dueDate.localeCompare(b.dueDate) ||
       b.updatedAt.localeCompare(a.updatedAt),
     ) };
+  }
+  if (method === "GET" && segments.join("/") === "api/notes") {
+    return { notes: [...currentData().notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) };
+  }
+  if (method === "POST" && segments.join("/") === "api/notes") {
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const content = typeof body.content === "string" ? body.content : "";
+    if (!title || title.length > 120) error(400, "INVALID_NOTE_TITLE", "笔记标题必填且不能超过 120 个字符");
+    if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
+    const now = new Date().toISOString();
+    const note: Note = { id: crypto.randomUUID(), title, content, createdAt: now, updatedAt: now };
+    currentData().notes.push(note);
+    const auditLength = currentData().audit.length;
+    addAudit("note_created", null, { noteId: note.id, title });
+    try {
+      return { note, sync: await save() };
+    } catch (reason) {
+      currentData().notes = currentData().notes.filter((item) => item.id !== note.id);
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (segments.length === 3 && segments[0] === "api" && segments[1] === "notes" && method === "PATCH") {
+    const note = currentData().notes.find((item) => item.id === segments[2]);
+    if (!note) error(404, "NOTE_NOT_FOUND", "未找到该笔记");
+    const title = body.title === undefined
+      ? note.title
+      : typeof body.title === "string"
+        ? body.title.trim()
+        : "";
+    const content = body.content === undefined
+      ? note.content
+      : typeof body.content === "string"
+        ? body.content
+        : "";
+    if (!title || title.length > 120) error(400, "INVALID_NOTE_TITLE", "笔记标题必填且不能超过 120 个字符");
+    if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
+    const previous = { title: note.title, content: note.content, updatedAt: note.updatedAt };
+    const auditLength = currentData().audit.length;
+    Object.assign(note, { title, content, updatedAt: new Date().toISOString() });
+    addAudit("note_updated", null, { noteId: note.id, title });
+    try {
+      return { note, sync: await save() };
+    } catch (reason) {
+      Object.assign(note, previous);
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (segments.length === 3 && segments[0] === "api" && segments[1] === "notes" && method === "DELETE") {
+    const note = currentData().notes.find((item) => item.id === segments[2]);
+    if (!note) error(404, "NOTE_NOT_FOUND", "未找到该笔记");
+    const originalNotes = currentData().notes;
+    const auditLength = currentData().audit.length;
+    currentData().notes = currentData().notes.filter((item) => item.id !== note.id);
+    addAudit("note_deleted", null, { noteId: note.id, title: note.title });
+    try {
+      const sync = await save();
+      return { ok: true, sync };
+    } catch (reason) {
+      currentData().notes = originalNotes;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
   }
   if (method === "POST" && segments.join("/") === "api/todos") {
     const title = typeof body.title === "string" ? body.title.trim() : "";
