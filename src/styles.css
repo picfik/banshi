@@ -586,6 +586,7 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .notebook-list-item small { color: #9aa49c; font-size: 12px; }
 .notebook-empty { margin: 20px 8px; color: #87938c; font-size: 14px; line-height: 1.7; text-align: center; }
 .notebook-editor { display: flex; flex-direction: column; gap: 8px; }
+.notebook-editor select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
 .notebook-editor > textarea { flex: 1; min-height: 280px; resize: vertical; }
 .notebook-editor-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 5px; color: #87938c; font-size: 12px; }
 .notebook-editor-foot > div { display: flex; align-items: center; justify-content: flex-end; gap: 9px; }

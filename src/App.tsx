@@ -663,6 +663,11 @@ function App() {
           });
       const deletedIds = new Set(records.map((record) => record.id));
       setCases((current) => current.filter((record) => !deletedIds.has(record.id)));
+      setNotes((current) => current.map((note) =>
+        note.caseId && deletedIds.has(note.caseId)
+          ? { ...note, caseId: null, updatedAt: new Date().toISOString() }
+          : note,
+      ));
       setSelectedCase((current) => current && deletedIds.has(current.id) ? null : current);
       setSelectedId((current) => current && deletedIds.has(current) ? null : current);
       setSelectedCaseIds((current) => current.filter((id) => !deletedIds.has(id)));
@@ -897,13 +902,13 @@ function App() {
     }
   }
 
-  async function createNote(title: string, content: string): Promise<Note | null> {
+  async function createNote(title: string, content: string, caseId: string | null): Promise<Note | null> {
     setBusy(true);
     setError("");
     try {
       const result = await api<{ note: Note; sync: SyncStatus }>("/api/notes", {
         method: "POST",
-        body: jsonBody({ title, content }),
+        body: jsonBody({ title, content, caseId }),
       });
       setNotes((current) => [result.note, ...current]);
       setSync(result.sync);
@@ -916,13 +921,13 @@ function App() {
     }
   }
 
-  async function updateNote(note: Note, title: string, content: string): Promise<boolean> {
+  async function updateNote(note: Note, title: string, content: string, caseId: string | null): Promise<boolean> {
     setBusy(true);
     setError("");
     try {
       const result = await api<{ note: Note; sync: SyncStatus }>(`/api/notes/${note.id}`, {
         method: "PATCH",
-        body: jsonBody({ title, content }),
+        body: jsonBody({ title, content, caseId }),
       });
       setNotes((current) => [result.note, ...current.filter((item) => item.id !== note.id)]);
       setSync(result.sync);
@@ -1390,6 +1395,7 @@ function App() {
           {notebookPage ? (
             <NotebookPage
               notes={notes}
+              cases={cases}
               busy={busy}
               online={online}
               onCreate={createNote}
@@ -1766,6 +1772,7 @@ function App() {
 
 function NotebookPage({
   notes,
+  cases,
   busy,
   online,
   onCreate,
@@ -1773,26 +1780,30 @@ function NotebookPage({
   onDelete,
 }: {
   notes: Note[];
+  cases: CaseRecord[];
   busy: boolean;
   online: boolean;
-  onCreate: (title: string, content: string) => Promise<Note | null>;
-  onUpdate: (note: Note, title: string, content: string) => Promise<boolean>;
+  onCreate: (title: string, content: string, caseId: string | null) => Promise<Note | null>;
+  onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
   onDelete: (note: Note) => Promise<boolean>;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(() => notes[0]?.id ?? null);
   const [titleDraft, setTitleDraft] = useState(() => notes[0]?.title ?? "");
   const [contentDraft, setContentDraft] = useState(() => notes[0]?.content ?? "");
+  const [caseIdDraft, setCaseIdDraft] = useState(() => notes[0]?.caseId ?? "");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [saveRetry, setSaveRetry] = useState(0);
   const lastAttemptedDraft = useRef<string | null>(null);
   const selectedNote = notes.find((note) => note.id === selectedId) ?? null;
   const isDirty = selectedNote
-    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content
-    : Boolean(titleDraft || contentDraft);
-  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft]);
+    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content || caseIdDraft !== (selectedNote.caseId ?? "")
+    : Boolean(titleDraft || contentDraft || caseIdDraft);
+  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft, caseIdDraft]);
+  const caseTitles = new Map(cases.map((record) => [record.id, record.title]));
   const filteredNotes = notes.filter((note) =>
-    `${note.title}\n${note.content}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    `${note.title}\n${note.content}\n${caseTitles.get(note.caseId ?? "") ?? ""}`
+      .toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
 
   const saveDraft = useCallback(() => {
@@ -1801,12 +1812,12 @@ function NotebookPage({
     setNotice("正在自动保存…");
     void (async () => {
       if (selectedNote) {
-        setNotice(await onUpdate(selectedNote, titleDraft.trim(), contentDraft)
+        setNotice(await onUpdate(selectedNote, titleDraft.trim(), contentDraft, caseIdDraft || null)
           ? "已自动保存"
           : "自动保存失败，可点击重试");
         return;
       }
-      const note = await onCreate(titleDraft.trim(), contentDraft);
+      const note = await onCreate(titleDraft.trim(), contentDraft, caseIdDraft || null);
       if (!note) {
         setNotice("自动保存失败，可点击重试");
         return;
@@ -1814,9 +1825,10 @@ function NotebookPage({
       setSelectedId(note.id);
       setTitleDraft(note.title);
       setContentDraft(note.content);
+      setCaseIdDraft(note.caseId ?? "");
       setNotice("已自动保存");
     })();
-  }, [busy, contentDraft, draftSignature, isDirty, onCreate, onUpdate, online, selectedNote, titleDraft]);
+  }, [busy, caseIdDraft, contentDraft, draftSignature, isDirty, onCreate, onUpdate, online, selectedNote, titleDraft]);
 
   useEffect(() => {
     if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
@@ -1824,7 +1836,7 @@ function NotebookPage({
     return () => window.clearTimeout(timer);
   }, [busy, draftSignature, isDirty, online, saveDraft, saveRetry, titleDraft]);
 
-  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) {
+  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) {
     const editor = event.currentTarget.closest(".notebook-editor");
     if (event.relatedTarget instanceof Node && editor?.contains(event.relatedTarget)) return;
     if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".notebook-heading")) return;
@@ -1836,6 +1848,7 @@ function NotebookPage({
     setSelectedId(note.id);
     setTitleDraft(note.title);
     setContentDraft(note.content);
+    setCaseIdDraft(note.caseId ?? "");
     setNotice("");
   }
 
@@ -1844,6 +1857,7 @@ function NotebookPage({
     setSelectedId(null);
     setTitleDraft("");
     setContentDraft("");
+    setCaseIdDraft("");
     setNotice("");
   }
 
@@ -1860,6 +1874,7 @@ function NotebookPage({
     setSelectedId(nextNote?.id ?? null);
     setTitleDraft(nextNote?.title ?? "");
     setContentDraft(nextNote?.content ?? "");
+    setCaseIdDraft(nextNote?.caseId ?? "");
     setNotice("笔记已删除");
   }
 
@@ -1877,7 +1892,7 @@ function NotebookPage({
               <button type="button" key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`} disabled={busy} onClick={() => chooseNote(note)}>
                 <strong>{note.title}</strong>
                 <span>{note.content.trim().slice(0, 70) || "暂无内容"}</span>
-                <small>{formatTime(note.updatedAt)}</small>
+                <small>{caseTitles.get(note.caseId ?? "") ? `事项：${caseTitles.get(note.caseId ?? "")} · ` : ""}{formatTime(note.updatedAt)}</small>
               </button>
             ))}
             {filteredNotes.length === 0 && <p className="notebook-empty">{notes.length ? "没有匹配的笔记" : "还没有笔记，点击“新建笔记”开始记录。"}</p>}
@@ -1886,6 +1901,11 @@ function NotebookPage({
         <div className="notebook-editor">
           <label className="field-label" htmlFor="note-title">标题</label>
           <input id="note-title" maxLength={120} value={titleDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setTitleDraft(event.target.value); setNotice(""); }} placeholder="给这篇笔记起个标题" />
+          <label className="field-label" htmlFor="note-case">关联事项 <span>可选</span></label>
+          <select id="note-case" value={caseIdDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setCaseIdDraft(event.target.value); setNotice(""); }}>
+            <option value="">不关联事项</option>
+            {cases.map((record) => <option key={record.id} value={record.id}>{record.title}</option>)}
+          </select>
           <label className="field-label" htmlFor="note-content">内容</label>
           <textarea id="note-content" rows={18} maxLength={20000} value={contentDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setContentDraft(event.target.value); setNotice(""); }} placeholder="在这里记录你的想法、备忘或草稿…" />
           <div className="notebook-editor-foot">

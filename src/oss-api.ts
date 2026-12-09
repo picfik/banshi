@@ -162,6 +162,16 @@ async function ensureLoaded(): Promise<void> {
         });
         if (remote.notes === undefined) remote.notes = [];
         if (!Array.isArray(remote.notes)) throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
+        const caseIds = new Set(remote.cases.map((record) => record.id));
+        remote.notes.forEach((note) => {
+          if (!note || typeof note !== "object") throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
+          if (
+            note.caseId === undefined ||
+            (note.caseId !== null && (typeof note.caseId !== "string" || !caseIds.has(note.caseId)))
+          ) {
+            note.caseId = null;
+          }
+        });
         remote.settings.ai ??= getDefaultAiPreferences();
         if (!Array.isArray(remote.settings.procurementModes)) throw new Error("OSS 采购路径配置无效");
         if (!isAiPreferences(remote.settings.ai)) throw new Error("OSS AI 服务配置无效");
@@ -228,6 +238,23 @@ async function save(): Promise<SyncStatus> {
 
 function addAudit(action: string, caseId: string | null, detail: Record<string, unknown> = {}): void {
   currentData().audit.push({ id: crypto.randomUUID(), actor: ACTOR, action, caseId, detail, at: new Date().toISOString() });
+}
+
+function detachNotesFromCases(caseIds: Set<string>): Array<{ note: Note; caseId: string; updatedAt: string }> {
+  const detached: Array<{ note: Note; caseId: string; updatedAt: string }> = [];
+  for (const note of currentData().notes) {
+    const caseId = note.caseId;
+    if (!caseId || !caseIds.has(caseId)) continue;
+    detached.push({ note, caseId, updatedAt: note.updatedAt });
+    note.caseId = null;
+    note.updatedAt = new Date().toISOString();
+    addAudit("note_case_unlinked", null, { noteId: note.id, caseId });
+  }
+  return detached;
+}
+
+function restoreNoteLinks(detached: Array<{ note: Note; caseId: string; updatedAt: string }>): void {
+  detached.forEach(({ note, caseId, updatedAt }) => Object.assign(note, { caseId, updatedAt }));
 }
 
 function getCase(caseId: string): StoredCase {
@@ -562,13 +589,21 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   if (method === "GET" && segments.join("/") === "api/notes") {
     return { notes: [...currentData().notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) };
   }
+  const resolveNoteCaseId = (value: unknown, current: string | null = null): string | null => {
+    if (value === undefined) return current;
+    if (value === null || value === "") return null;
+    if (typeof value !== "string") error(400, "INVALID_NOTE_CASE", "关联事项格式无效");
+    if (!currentData().cases.some((record) => record.id === value)) error(404, "CASE_NOT_FOUND", "关联事项不存在");
+    return value;
+  };
   if (method === "POST" && segments.join("/") === "api/notes") {
     const title = typeof body.title === "string" ? body.title.trim() : "";
     const content = typeof body.content === "string" ? body.content : "";
     if (!title || title.length > 120) error(400, "INVALID_NOTE_TITLE", "笔记标题必填且不能超过 120 个字符");
     if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
     const now = new Date().toISOString();
-    const note: Note = { id: crypto.randomUUID(), title, content, createdAt: now, updatedAt: now };
+    const caseId = resolveNoteCaseId(body.caseId);
+    const note: Note = { id: crypto.randomUUID(), title, content, caseId, createdAt: now, updatedAt: now };
     currentData().notes.push(note);
     const auditLength = currentData().audit.length;
     addAudit("note_created", null, { noteId: note.id, title });
@@ -595,14 +630,16 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
         : "";
     if (!title || title.length > 120) error(400, "INVALID_NOTE_TITLE", "笔记标题必填且不能超过 120 个字符");
     if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
+    const caseId = resolveNoteCaseId(body.caseId, note.caseId ?? null);
     const previous = { title: note.title, content: note.content, updatedAt: note.updatedAt };
     const auditLength = currentData().audit.length;
-    Object.assign(note, { title, content, updatedAt: new Date().toISOString() });
-    addAudit("note_updated", null, { noteId: note.id, title });
+    const previousCaseId = note.caseId;
+    Object.assign(note, { title, content, caseId, updatedAt: new Date().toISOString() });
+    addAudit("note_updated", null, { noteId: note.id, title, caseId });
     try {
       return { note, sync: await save() };
     } catch (reason) {
-      Object.assign(note, previous);
+      Object.assign(note, previous, { caseId: previousCaseId });
       currentData().audit.length = auditLength;
       throw reason;
     }
@@ -975,11 +1012,13 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const auditLength = currentData().audit.length;
     currentData().cases = remaining;
     records.forEach((record) => addAudit("case_deleted", record.id, { preservedSharedAttachments: keys.length - removableKeys.length, bulk: true }));
+    const detachedNotes = detachNotesFromCases(removedIds);
     let sync: SyncStatus;
     try {
       sync = await save();
     } catch (reason) {
       currentData().cases = previousCases;
+      restoreNoteLinks(detachedNotes);
       currentData().audit.length = auditLength;
       throw reason;
     }
@@ -1011,11 +1050,13 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const auditLength = currentData().audit.length;
     currentData().cases = previousCases.filter((item) => item.id !== record.id);
     addAudit("case_deleted", record.id, { preservedSharedAttachments: keys.length - removableKeys.length });
+    const detachedNotes = detachNotesFromCases(new Set([record.id]));
     let sync: SyncStatus;
     try {
       sync = await save();
     } catch (reason) {
       currentData().cases = previousCases;
+      restoreNoteLinks(detachedNotes);
       currentData().audit.length = auditLength;
       throw reason;
     }

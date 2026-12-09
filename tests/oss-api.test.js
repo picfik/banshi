@@ -128,6 +128,27 @@ test("does not delete attachments when case deletion fails to sync", async (t) =
   assert.equal(context.deleted.length, 0);
 });
 
+test("failed case deletion restores linked note associations", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+
+  const record = await context.createCase("笔记关联事项");
+  const created = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "需要保留关联", content: "", caseId: record.id }),
+  });
+  context.setFailDataWrites(true);
+
+  await assert.rejects(
+    context.api(`/api/cases/${record.id}`, { method: "DELETE" }),
+    (error) => error.code === "OSS_SYNC_FAILED",
+  );
+
+  context.setFailDataWrites(false);
+  assert.equal((await context.api("/api/cases")).cases.some((item) => item.id === record.id), true);
+  assert.equal((await context.api("/api/notes")).notes.find((note) => note.id === created.note.id).caseId, record.id);
+});
+
 test("online notes support validated create, update and delete with OSS persistence", async (t) => {
   const context = await setup();
   t.after(() => context.close());
@@ -147,24 +168,44 @@ test("online notes support validated create, update and delete with OSS persiste
     }),
     (error) => error.status === 400 && error.code === "INVALID_NOTE_CONTENT",
   );
+  await assert.rejects(
+    context.api("/api/notes", {
+      method: "POST",
+      body: JSON.stringify({ title: "无效关联", caseId: "missing-case" }),
+    }),
+    (error) => error.status === 404 && error.code === "CASE_NOT_FOUND",
+  );
 
+  const linkedCase = await context.createCase("笔记关联事项");
   const created = await context.api("/api/notes", {
     method: "POST",
-    body: JSON.stringify({ title: "  工作备忘  ", content: "第一行\n第二行" }),
+    body: JSON.stringify({ title: "  工作备忘  ", content: "第一行\n第二行", caseId: linkedCase.id }),
   });
   assert.equal(created.note.title, "工作备忘");
   assert.equal(created.note.content, "第一行\n第二行");
+  assert.equal(created.note.caseId, linkedCase.id);
   assert.equal(created.sync.status, "success");
+
+  const standalone = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "独立笔记", content: "无需关联事项" }),
+  });
+  assert.equal(standalone.note.caseId, null);
 
   const updated = await context.api(`/api/notes/${created.note.id}`, {
     method: "PATCH",
     body: JSON.stringify({ title: "更新后的备忘" }),
   });
   assert.equal(updated.note.title, "更新后的备忘");
-  assert.equal((await context.api("/api/notes")).notes[0].content, "第一行\n第二行");
+  assert.equal(updated.note.caseId, linkedCase.id);
+  assert.equal((await context.api("/api/notes")).notes.find((note) => note.id === created.note.id).content, "第一行\n第二行");
+
+  await context.api(`/api/cases/${linkedCase.id}`, { method: "DELETE" });
+  assert.equal((await context.api("/api/notes")).notes.find((note) => note.id === created.note.id).caseId, null);
 
   const removed = await context.api(`/api/notes/${created.note.id}`, { method: "DELETE" });
   assert.equal(removed.sync.status, "success");
+  await context.api(`/api/notes/${standalone.note.id}`, { method: "DELETE" });
   assert.deepEqual((await context.api("/api/notes")).notes, []);
 });
 
@@ -272,12 +313,17 @@ test("OSS API imports and deletes more than 500 cases", async (t) => {
     }),
   });
   assert.equal(imported.cases.length, 501);
+  const linkedNote = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "批量删除关联", content: "", caseId: imported.cases[0].id }),
+  });
   const deleted = await context.api("/api/cases/bulk", {
     method: "DELETE",
     body: JSON.stringify({ caseIds: imported.cases.map((record) => record.id) }),
   });
   assert.equal(deleted.deletedCount, 501);
   assert.equal((await context.api("/api/cases")).cases.length, 2);
+  assert.equal((await context.api("/api/notes")).notes.find((note) => note.id === linkedNote.note.id).caseId, null);
 });
 
 test("renames cases and sorts important cases first and held cases last", async (t) => {
