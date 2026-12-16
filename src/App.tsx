@@ -1344,8 +1344,27 @@ function App() {
     setChatMessages((current) => [...current, { role: "user", content: text }]);
     setChatInput("");
     try {
-      const answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
-      setChatMessages((current) => [...current, { role: "assistant", content: answer }]);
+      const todoMatch = /^(?:新建|添加|记)(?:一条)?待办[:：]?\s*(.+)$/.exec(text);
+      const noteMatch = /^(?:新建|写)(?:一条)?笔记[:：]?\s*(.+)$/.exec(text);
+      const searchMatch = /^搜索[:：]?\s*(.+)$/.exec(text);
+      if (todoMatch) {
+        const created = await createDailyTodo(todoMatch[1].trim(), "todo", today);
+        setChatMessages((current) => [...current, { role: "assistant", content: created ? `已把“${created.title}”加入今天清单。` : "创建待办失败。" }]);
+      } else if (noteMatch) {
+        const value = noteMatch[1].trim();
+        const created = await createNote(value.slice(0, 120), plainToRichText(value), null);
+        setChatMessages((current) => [...current, { role: "assistant", content: created ? `已写入今天笔记：“${created.title}”。` : "创建笔记失败。" }]);
+      } else if (searchMatch) {
+        const query = searchMatch[1].trim();
+        const result = await api<{ total: number; results: SearchResult[] }>(`/api/search?q=${encodeURIComponent(query)}`);
+        setSearchResults(result.results);
+        setSearchQuery(query);
+        setSearchOpen(true);
+        setChatMessages((current) => [...current, { role: "assistant", content: `已搜索“${query}”，找到 ${result.total} 条结果。` }]);
+      } else {
+        const answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
+        setChatMessages((current) => [...current, { role: "assistant", content: answer }]);
+      }
     } catch (reason) {
       handleError(reason);
       setChatMessages((current) => [...current, { role: "assistant", content: "处理失败，请检查 AI 设置或稍后重试。" }]);
