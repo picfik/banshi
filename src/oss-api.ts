@@ -1,4 +1,4 @@
-import type { Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoLocation, TodoRepeat } from "./types";
+import type { AiChatMessage, Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoLocation, TodoRepeat } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -29,6 +29,7 @@ type StoredData = {
   notes: Note[];
   dailyLists: DailyList[];
   calendarEvents: CalendarEvent[];
+  aiChat: AiChatMessage[];
   library: StoredLibraryFile[];
   audit: AuditEntry[];
   settings: { procurementModes: ProcurementMode[]; ai: AiPreferences };
@@ -118,6 +119,7 @@ function newData(): StoredData {
     notes: [],
     dailyLists: [],
     calendarEvents: [],
+    aiChat: [],
     library: [],
     audit: [],
     settings: { procurementModes: structuredClone(defaultModes), ai: getDefaultAiPreferences() },
@@ -302,6 +304,7 @@ async function ensureLoaded(): Promise<void> {
           }
         });
         if (!Array.isArray(remote.calendarEvents)) remote.calendarEvents = [];
+        if (!Array.isArray(remote.aiChat)) remote.aiChat = [];
         if (remote.notes === undefined) remote.notes = [];
         if (!Array.isArray(remote.notes)) throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
         const caseIds = new Set(remote.cases.map((record) => record.id));
@@ -988,6 +991,40 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     addAudit("todo_deleted", null, { todoId: todo.id, title: todo.title });
     await save();
     return { ok: true };
+  }
+  if (method === "GET" && segments.join("/") === "api/ai/chat") {
+    return { messages: [...currentData().aiChat] };
+  }
+  if (method === "POST" && segments.join("/") === "api/ai/chat") {
+    if (!Array.isArray(body.messages)) error(400, "INVALID_CHAT_HISTORY", "聊天记录格式无效");
+    const messages: AiChatMessage[] = body.messages.slice(-100).map((item: unknown) => {
+      const value = (item ?? {}) as Record<string, unknown>;
+      if (value.role !== "user" && value.role !== "assistant") error(400, "INVALID_CHAT_HISTORY", "聊天角色无效");
+      if (typeof value.content !== "string" || value.content.length > 20000) error(400, "INVALID_CHAT_HISTORY", "聊天内容无效");
+      return { role: value.role, content: value.content };
+    });
+    const previous = currentData().aiChat;
+    currentData().aiChat = messages;
+    const auditLength = currentData().audit.length;
+    addAudit("ai_chat_saved", null, { count: messages.length });
+    try {
+      return { messages, sync: await save() };
+    } catch (reason) {
+      currentData().aiChat = previous;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (method === "DELETE" && segments.join("/") === "api/ai/chat") {
+    const previous = currentData().aiChat;
+    currentData().aiChat = [];
+    addAudit("ai_chat_cleared", null, {});
+    try {
+      return { ok: true, sync: await save() };
+    } catch (reason) {
+      currentData().aiChat = previous;
+      throw reason;
+    }
   }
   if (method === "GET" && segments.join("/") === "api/calendar/events") {
     return { events: [...currentData().calendarEvents].sort((a, b) => a.start.localeCompare(b.start)) };

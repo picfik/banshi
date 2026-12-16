@@ -62,6 +62,11 @@ export type CalendarEvent = {
   allDay: boolean;
 };
 
+export type AiChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 export type Note = {
   id: string;
   title: string;

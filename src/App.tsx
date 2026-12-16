@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FocusEvent, FormEvent } from "react";
-import JSZip from "jszip";
-import html2canvas from "html2canvas";
-import { jsPDF } from "jspdf";
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
-import { aiProviders, analyzeAttachment, analyzeCaseAttachments, chatWithAi, getDefaultAiPreferences, ocrImage, type AiPreferences, type ChatTurn } from "./ai";
+import { aiProviders, getDefaultAiPreferences, type AiPreferences, type ChatTurn } from "./ai-presets";
 import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
 import type { Attachment, CalendarEvent, CaseRecord, DailyEntryKind, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
@@ -312,6 +309,8 @@ function App() {
       setNotes(noteResult.notes);
       const calendarResult = await api<{ events: CalendarEvent[] }>("/api/calendar/events");
       setCalendarEvents(calendarResult.events);
+      const chatResult = await api<{ messages: ChatTurn[] }>("/api/ai/chat");
+      setChatMessages(chatResult.messages);
       await refreshCases(null);
       setError("");
     } catch (reason) {
@@ -729,6 +728,7 @@ function App() {
         ? activeStep.procurementSteps?.find((item) => item.id === procurementStepId)
         : null;
       const analysisStep = procurementStep ? { ...activeStep, title: procurementStep.title, guidance: procurementStep.guidance } : activeStep;
+      const { analyzeAttachment } = await import("./ai");
       const result = await analyzeAttachment(attachment, analysisStep, config.aiPreferences);
       const procurementQuery = procurementStepId ? `?procurementStepId=${encodeURIComponent(procurementStepId)}` : "";
       await api(`/api/cases/${selectedCase.id}/steps/${activeStep.id}/attachments/${attachment.id}/analyze${procurementQuery}`, {
@@ -1275,6 +1275,7 @@ function App() {
     setBusy(true);
     setError("");
     try {
+      const { analyzeCaseAttachments } = await import("./ai");
       const analysis = await analyzeCaseAttachments(selectedCase, config.aiPreferences);
       const result = await api<CaseResponse>(`/api/cases/${selectedCase.id}/analysis`, {
         method: "PUT",
@@ -1350,33 +1351,59 @@ function App() {
     setChatBusy(true);
     setError("");
     const history = chatMessages;
-    setChatMessages((current) => [...current, { role: "user", content: text }]);
+    const baseMessages = [...history, { role: "user" as const, content: text }];
+    setChatMessages(baseMessages);
     setChatInput("");
+    let answer = "";
     try {
       const todoMatch = /^(?:新建|添加|记)(?:一条)?待办[:：]?\s*(.+)$/.exec(text);
       const noteMatch = /^(?:新建|写)(?:一条)?笔记[:：]?\s*(.+)$/.exec(text);
       const searchMatch = /^搜索[:：]?\s*(.+)$/.exec(text);
       if (todoMatch) {
         const created = await createDailyTodo(todoMatch[1].trim(), "todo", today);
-        setChatMessages((current) => [...current, { role: "assistant", content: created ? `已把“${created.title}”加入今天清单。` : "创建待办失败。" }]);
+        answer = created ? `已把“${created.title}”加入今天清单。` : "创建待办失败。";
       } else if (noteMatch) {
         const value = noteMatch[1].trim();
         const created = await createNote(value.slice(0, 120), plainToRichText(value), null);
-        setChatMessages((current) => [...current, { role: "assistant", content: created ? `已写入今天笔记：“${created.title}”。` : "创建笔记失败。" }]);
+        answer = created ? `已写入今天笔记：“${created.title}”。` : "创建笔记失败。";
       } else if (searchMatch) {
         const query = searchMatch[1].trim();
         const result = await api<{ total: number; results: SearchResult[] }>(`/api/search?q=${encodeURIComponent(query)}`);
         setSearchResults(result.results);
         setSearchQuery(query);
         setSearchOpen(true);
-        setChatMessages((current) => [...current, { role: "assistant", content: `已搜索“${query}”，找到 ${result.total} 条结果。` }]);
+        answer = `已搜索“${query}”，找到 ${result.total} 条结果。`;
       } else {
-        const answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
-        setChatMessages((current) => [...current, { role: "assistant", content: answer }]);
+        const { chatWithAi } = await import("./ai");
+        answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
       }
     } catch (reason) {
       handleError(reason);
-      setChatMessages((current) => [...current, { role: "assistant", content: "处理失败，请检查 AI 设置或稍后重试。" }]);
+      answer = "处理失败，请检查 AI 设置或稍后重试。";
+    }
+    const nextMessages = [...baseMessages, { role: "assistant" as const, content: answer }].slice(-100);
+    setChatMessages(nextMessages);
+    try {
+      const saved = await api<{ sync: SyncStatus }>("/api/ai/chat", {
+        method: "POST",
+        body: jsonBody({ messages: nextMessages }),
+      });
+      setSync(saved.sync);
+    } catch (reason) {
+      handleError(reason);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  async function clearChatHistory() {
+    setChatBusy(true);
+    try {
+      const result = await api<{ sync: SyncStatus }>("/api/ai/chat", { method: "DELETE" });
+      setChatMessages([]);
+      setSync(result.sync);
+    } catch (reason) {
+      handleError(reason);
     } finally {
       setChatBusy(false);
     }
@@ -1398,6 +1425,7 @@ function App() {
     if (!config?.aiEnabled) throw new Error("请先在 AI 设置中启用图片文字识别");
     setOcrBusy(true);
     try {
+      const { ocrImage } = await import("./ai");
       return await ocrImage(file, config.aiPreferences);
     } finally {
       setOcrBusy(false);
@@ -2158,7 +2186,11 @@ function App() {
       <button type="button" className="ai-chat-fab" disabled={!config?.aiEnabled} onClick={() => setChatOpen((current) => !current)}>{chatOpen ? "关闭助手" : "AI 助手"}</button>
       {chatOpen && (
         <section className="ai-chat-panel">
-          <header><strong>AI 助手</strong><span>可询问笔记、待办与事项</span></header>
+          <header>
+            <strong>AI 助手</strong>
+            <span>可询问笔记、待办与事项</span>
+            {chatMessages.length > 0 && <button type="button" className="text-button" disabled={chatBusy} onClick={() => void clearChatHistory()}>清空</button>}
+          </header>
           <div className="ai-chat-log">
             {chatMessages.length === 0 && <p className="hint-text">例如：上周记了哪些待办？还有哪些提醒没有完成？</p>}
             {chatMessages.map((message, index) => <article key={index} className={message.role}><strong>{message.role === "user" ? "我" : "助手"}</strong><p>{message.content}</p></article>)}
@@ -2839,6 +2871,11 @@ function AuditChecklist({
     ...(step.procurementSteps ?? []).flatMap((procurementStep) => procurementStep.attachments ?? []),
   ]);
   const downloadPackage = async () => {
+    const [{ default: JSZip }, { default: html2canvas }, { jsPDF }] = await Promise.all([
+      import("jszip"),
+      import("html2canvas"),
+      import("jspdf"),
+    ]);
     const zip = new JSZip();
     if (reportRef.current) {
       const canvas = await html2canvas(reportRef.current, {

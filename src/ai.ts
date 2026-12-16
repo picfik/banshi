@@ -1,30 +1,11 @@
 import type { Analysis, Attachment, CaseRecord, Step } from "./types";
 import { getOssClient } from "./oss";
+import { aiProviders as PROVIDERS, type AiPreferences, type ChatTurn } from "./ai-presets";
 
-export type AiProvider = "aliyun" | "tencent";
-export type AiPreferences = {
-  provider: AiProvider;
-  apiKey: string;
-  model: string;
-};
+export type { AiProvider, AiPreferences, ChatTurn } from "./ai-presets";
+export { aiProviders, getDefaultAiPreferences } from "./ai-presets";
 
 const MAX_SOURCE_CHARS = 24000;
-const PROVIDERS: Record<AiProvider, { label: string; model: string; endpoint: string }> = {
-  aliyun: {
-    label: "阿里云百炼",
-    model: "qwen-plus",
-    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-  },
-  tencent: {
-    label: "腾讯混元",
-    model: "hunyuan-turbos-latest",
-    endpoint: "https://api.hunyuan.cloud.tencent.com/v1/chat/completions",
-  },
-};
-
-export function getDefaultAiPreferences(provider: AiProvider = "aliyun"): AiPreferences {
-  return { provider, apiKey: "", model: PROVIDERS[provider].model };
-}
 
 function asArrayBuffer(content: unknown): Promise<ArrayBuffer> {
   if (content instanceof Blob) return content.arrayBuffer();
@@ -286,8 +267,6 @@ export async function analyzeCaseAttachments(
   return requestAnalysis(userContent, preferences);
 }
 
-export type ChatTurn = { role: "user" | "assistant"; content: string };
-
 async function requestChat(
   system: string,
   messages: ChatTurn[] | Array<{ role: string; content: unknown }>,
@@ -368,4 +347,3 @@ export async function ocrImage(file: File, preferences: AiPreferences): Promise<
   );
 }
 
-export const aiProviders = PROVIDERS;
