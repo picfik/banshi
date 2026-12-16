@@ -286,4 +286,86 @@ export async function analyzeCaseAttachments(
   return requestAnalysis(userContent, preferences);
 }
 
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+
+async function requestChat(
+  system: string,
+  messages: ChatTurn[] | Array<{ role: string; content: unknown }>,
+  preferences: AiPreferences,
+): Promise<string> {
+  if (!preferences.apiKey.trim()) throw new Error("请先在 AI 设置中填写 API Key");
+  const provider = PROVIDERS[preferences.provider];
+  let response: Response;
+  try {
+    response = await fetch(provider.endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${preferences.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: preferences.model,
+        temperature: 0.3,
+        messages: [
+          { role: "system", content: system },
+          ...messages,
+        ],
+      }),
+    });
+  } catch (reason) {
+    throw new Error(`无法连接${provider.label}：${reason instanceof Error ? reason.message : String(reason)}`);
+  }
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${provider.label}请求失败（${response.status}）：${text.slice(0, 400)}`);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error(`${provider.label}返回了无法识别的响应`);
+  }
+  const content = (payload as { choices?: Array<{ message?: { content?: unknown } }> })
+    .choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) throw new Error(`${provider.label}未返回文本`);
+  return content.trim();
+}
+
+export async function chatWithAi(
+  question: string,
+  context: string,
+  history: ChatTurn[],
+  preferences: AiPreferences,
+): Promise<string> {
+  return requestChat(
+    [
+      "你是办事台账和每日清单的助手。只依据提供的笔记、待办、事项和日历内容回答，找不到依据时明确说明。",
+      "回答用简体中文，尽量简洁。若用户要求新增、修改或删除内容，请直接说明可执行的操作和对象，不要虚构已完成。",
+      context ? `当前数据摘要：\n${context.slice(0, 24000)}` : "当前没有可读取的数据摘要。",
+    ].join("\n\n"),
+    [...history.slice(-8), { role: "user", content: question }],
+    preferences,
+  );
+}
+
+export async function ocrImage(file: File, preferences: AiPreferences): Promise<string> {
+  if (!file.type.startsWith("image/")) throw new Error("请选择图片文件");
+  if (file.size > 8 * 1024 * 1024) throw new Error("图片不能超过 8 MiB");
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("图片读取失败"));
+    reader.readAsDataURL(file);
+  });
+  return requestChat(
+    "你是图片文字识别助手。请逐字转录图片中的全部可见文字，保持原有段落和换行；不要解释、不要补充、不要Markdown。没有文字时只回复“未识别到文字”。",
+    [{
+      role: "user",
+      content: [
+        { type: "text", text: "请识别这张图片中的文字。" },
+        { type: "image_url", image_url: { url: dataUrl } },
+      ],
+    }],
+    preferences,
+  );
+}
+
 export const aiProviders = PROVIDERS;

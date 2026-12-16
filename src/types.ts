@@ -45,6 +45,22 @@ export type LibraryFile = {
 };
 
 export type DailyEntryKind = "idea" | "todo" | "reminder";
+export type TodoRepeat = "none" | "daily" | "weekly" | "monthly";
+export type TodoLocation = {
+  label: string;
+  lat: number | null;
+  lng: number | null;
+  radiusMeters: number;
+};
+export type CalendarEvent = {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  location: string;
+  source: string;
+  allDay: boolean;
+};
 
 export type Note = {
   id: string;
@@ -55,6 +71,7 @@ export type Note = {
   updatedAt: string;
   listDate?: string;
   entryKind?: "idea" | "reminder";
+  format?: "plain" | "html";
 };
 
 export type DailyList = {
@@ -142,5 +159,8 @@ export type TemporaryTodo = {
   entryKind?: "todo" | "reminder";
   originalDueDate?: string;
   carriedFrom?: string | null;
+  repeat?: TodoRepeat;
+  location?: TodoLocation | null;
+  calendarSync?: boolean;
 };
 

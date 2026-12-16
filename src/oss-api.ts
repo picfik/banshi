@@ -1,4 +1,4 @@
-import type { Analysis, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
+import type { Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoLocation, TodoRepeat } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -28,6 +28,7 @@ type StoredData = {
   todos: TemporaryTodo[];
   notes: Note[];
   dailyLists: DailyList[];
+  calendarEvents: CalendarEvent[];
   library: StoredLibraryFile[];
   audit: AuditEntry[];
   settings: { procurementModes: ProcurementMode[]; ai: AiPreferences };
@@ -116,6 +117,7 @@ function newData(): StoredData {
     todos: [],
     notes: [],
     dailyLists: [],
+    calendarEvents: [],
     library: [],
     audit: [],
     settings: { procurementModes: structuredClone(defaultModes), ai: getDefaultAiPreferences() },
@@ -144,6 +146,38 @@ function dateKeyFromValue(value?: string | null): string | null {
 
 function isValidDateKey(value: unknown): value is string {
   return typeof value === "string" && DATE_KEY_PATTERN.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+}
+
+const REPEAT_VALUES = new Set<TodoRepeat>(["none", "daily", "weekly", "monthly"]);
+
+function parseRepeat(value: unknown): TodoRepeat {
+  return typeof value === "string" && REPEAT_VALUES.has(value as TodoRepeat) ? value as TodoRepeat : "none";
+}
+
+function parseLocation(value: unknown): TodoLocation | null {
+  if (!value || typeof value !== "object") return null;
+  const input = value as Record<string, unknown>;
+  const label = typeof input.label === "string" ? input.label.trim().slice(0, 160) : "";
+  if (!label) return null;
+  const lat = typeof input.lat === "number" && Number.isFinite(input.lat) ? input.lat : null;
+  const lng = typeof input.lng === "number" && Number.isFinite(input.lng) ? input.lng : null;
+  const radiusMeters = typeof input.radiusMeters === "number" && Number.isFinite(input.radiusMeters)
+    ? Math.min(10000, Math.max(100, Math.round(input.radiusMeters)))
+    : 500;
+  return { label, lat, lng, radiusMeters };
+}
+
+function nextRepeatDate(date: string, repeat: TodoRepeat): string | null {
+  if (repeat === "none" || !isValidDateKey(date)) return null;
+  const value = new Date(`${date}T00:00:00`);
+  if (repeat === "daily") value.setDate(value.getDate() + 1);
+  if (repeat === "weekly") value.setDate(value.getDate() + 7);
+  if (repeat === "monthly") value.setMonth(value.getMonth() + 1);
+  return localDateKey(value);
+}
+
+function parseNoteFormat(value: unknown): "plain" | "html" {
+  return value === "html" ? "html" : "plain";
 }
 
 function createDailyList(date: string): DailyList {
@@ -252,7 +286,16 @@ async function ensureLoaded(): Promise<void> {
         remote.todos.forEach((todo) => {
           todo.isCompleted = Boolean(todo.isCompleted);
           todo.completedAt = todo.completedAt ?? null;
+          todo.repeat ??= "none";
+          todo.calendarSync = Boolean(todo.calendarSync);
+          if (todo.location) {
+            todo.location.label ??= "";
+            todo.location.lat ??= null;
+            todo.location.lng ??= null;
+            todo.location.radiusMeters ??= 500;
+          }
         });
+        if (!Array.isArray(remote.calendarEvents)) remote.calendarEvents = [];
         if (remote.notes === undefined) remote.notes = [];
         if (!Array.isArray(remote.notes)) throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
         const caseIds = new Set(remote.cases.map((record) => record.id));
@@ -264,6 +307,7 @@ async function ensureLoaded(): Promise<void> {
           ) {
             note.caseId = null;
           }
+          note.format ??= "plain";
         });
         remote.settings.ai ??= getDefaultAiPreferences();
         if (!Array.isArray(remote.settings.procurementModes)) throw new Error("OSS 采购路径配置无效");
@@ -555,11 +599,28 @@ function validateModes(input: unknown): ProcurementMode[] {
   });
 }
 
+function searchableText(value?: string): string {
+  if (typeof value !== "string" || !value) return "";
+  if (!value.includes("<")) return value;
+  return value
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function search(query: string) {
   const term = query.toLocaleLowerCase();
   const results: Array<{
     caseId: string | null;
     libraryFileId?: string;
+    noteId?: string;
+    dailyDate?: string;
     fileName?: string;
     caseTitle: string;
     stepId: string | null;
@@ -629,6 +690,37 @@ function search(query: string) {
         snippet: `${start ? "…" : ""}${value.slice(start, end)}${end < value.length ? "…" : ""}`,
       });
     }
+  }
+  const addDaily = (payload: { caseId?: string | null; noteId?: string; dailyDate?: string; caseTitle: string; field: string; value?: string }) => {
+    const value = searchableText(payload.value);
+    if (!value) return;
+    const index = value.toLocaleLowerCase().indexOf(term);
+    if (index < 0) return;
+    const start = Math.max(0, index - 55);
+    const end = Math.min(value.length, index + term.length + 95);
+    results.push({
+      caseId: payload.caseId ?? null,
+      noteId: payload.noteId,
+      dailyDate: payload.dailyDate,
+      caseTitle: payload.caseTitle,
+      stepId: null,
+      stepTitle: null,
+      field: payload.field,
+      snippet: `${start ? "…" : ""}${value.slice(start, end)}${end < value.length ? "…" : ""}`,
+    });
+  };
+  for (const note of currentData().notes) {
+    addDaily({ caseId: note.caseId, noteId: note.id, dailyDate: note.listDate, caseTitle: note.title, field: "笔记标题", value: note.title });
+    addDaily({ caseId: note.caseId, noteId: note.id, dailyDate: note.listDate, caseTitle: note.title, field: "笔记内容", value: note.content });
+  }
+  for (const todo of currentData().todos) {
+    addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办内容", value: todo.title });
+    addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办经办人", value: todo.assignee });
+    if (todo.location?.label) addDaily({ dailyDate: todo.listDate, caseTitle: "每日提醒", field: "提醒位置", value: todo.location.label });
+  }
+  for (const event of currentData().calendarEvents) {
+    addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件标题", value: event.title });
+    addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件地点", value: event.location });
   }
   return results;
 }
@@ -729,9 +821,10 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const listDate = body.listDate === undefined ? localDateKey() : body.listDate;
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "笔记所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "idea";
+    const format = parseNoteFormat(body.format);
     const note: Note = {
       id: crypto.randomUUID(), title, content, caseId,
-      createdAt: now, updatedAt: now, listDate, entryKind,
+      createdAt: now, updatedAt: now, listDate, entryKind, format,
     };
     const dailyListsBefore = structuredClone(currentData().dailyLists);
     prepareDailyLists(currentData(), listDate, false);
@@ -763,10 +856,11 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!title || title.length > 120) error(400, "INVALID_NOTE_TITLE", "笔记标题必填且不能超过 120 个字符");
     if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
     const caseId = resolveNoteCaseId(body.caseId, note.caseId ?? null);
-    const previous = { title: note.title, content: note.content, updatedAt: note.updatedAt };
+    const format = body.format === undefined ? parseNoteFormat(note.format) : parseNoteFormat(body.format);
+    const previous = { title: note.title, content: note.content, updatedAt: note.updatedAt, format: note.format };
     const auditLength = currentData().audit.length;
     const previousCaseId = note.caseId;
-    Object.assign(note, { title, content, caseId, updatedAt: new Date().toISOString() });
+    Object.assign(note, { title, content, caseId, format, updatedAt: new Date().toISOString() });
     addAudit("note_updated", null, { noteId: note.id, title, caseId });
     try {
       return { note, sync: await save() };
@@ -803,16 +897,20 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const listDate = body.listDate === undefined ? localDateKey() : body.listDate;
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
+    const repeat = parseRepeat(body.repeat);
+    const location = parseLocation(body.location);
+    const calendarSync = Boolean(body.calendarSync);
     const todo: TemporaryTodo = {
       id: crypto.randomUUID(), title, dueDate, assignee,
       isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
       listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
+      repeat, location, calendarSync,
     };
     const dailyListsBefore = structuredClone(currentData().dailyLists);
     prepareDailyLists(currentData(), listDate, false);
     currentData().todos.push(todo);
     const auditLength = currentData().audit.length;
-    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind });
+    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind, repeat, calendarSync });
     try {
       return { todo, sync: await save() };
     } catch (reason) {
@@ -832,13 +930,50 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
     if (!assignee || assignee.length > 80) error(400, "INVALID_TODO_ASSIGNEE", "经办人必填且不能超过 80 个字符");
     if (body.isCompleted !== undefined && typeof body.isCompleted !== "boolean") error(400, "INVALID_TODO_STATUS", "待办完成状态必须为布尔值");
+    const previous = structuredClone(todo);
+    const becomingCompleted = body.isCompleted === true && !todo.isCompleted;
+    const repeat = body.repeat === undefined ? parseRepeat(todo.repeat) : parseRepeat(body.repeat);
+    const location = body.location === undefined ? todo.location ?? null : parseLocation(body.location);
+    const calendarSync = body.calendarSync === undefined ? Boolean(todo.calendarSync) : Boolean(body.calendarSync);
     if (body.isCompleted !== undefined) {
       todo.isCompleted = body.isCompleted;
       todo.completedAt = body.isCompleted ? new Date().toISOString() : null;
     }
-    Object.assign(todo, { title, dueDate, assignee, updatedAt: new Date().toISOString() });
-    addAudit("todo_updated", null, { todoId: todo.id, title, dueDate, assignee });
-    return { todo, sync: await save() };
+    Object.assign(todo, {
+      title, dueDate, assignee, repeat, location, calendarSync,
+      updatedAt: new Date().toISOString(),
+    });
+    let nextTodo: TemporaryTodo | null = null;
+    const nextDateValue = becomingCompleted ? nextRepeatDate(dueDate, repeat) : null;
+    if (nextDateValue) {
+      nextTodo = {
+        ...structuredClone(todo),
+        id: crypto.randomUUID(),
+        title,
+        dueDate: nextDateValue,
+        listDate: nextDateValue,
+        originalDueDate: todo.originalDueDate ?? dueDate,
+        carriedFrom: null,
+        isCompleted: false,
+        completedAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      prepareDailyLists(currentData(), nextDateValue, false);
+      currentData().todos.push(nextTodo);
+    }
+    const auditLength = currentData().audit.length;
+    addAudit("todo_updated", null, { todoId: todo.id, title, dueDate, assignee, repeat, calendarSync });
+    if (nextTodo) addAudit("todo_repeat_created", null, { todoId: nextTodo.id, title, dueDate: nextDateValue, from: todo.id });
+    try {
+      return { todo, nextTodo, sync: await save() };
+    } catch (reason) {
+      const index = currentData().todos.findIndex((item) => item.id === todo.id);
+      if (index >= 0) currentData().todos[index] = previous;
+      if (nextTodo) currentData().todos = currentData().todos.filter((item) => item.id !== nextTodo!.id);
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
   }
   if (segments.length === 3 && segments[0] === "api" && segments[1] === "todos" && method === "DELETE") {
     const todo = currentData().todos.find((item) => item.id === segments[2]);
@@ -847,6 +982,52 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     addAudit("todo_deleted", null, { todoId: todo.id, title: todo.title });
     await save();
     return { ok: true };
+  }
+  if (method === "GET" && segments.join("/") === "api/calendar/events") {
+    return { events: [...currentData().calendarEvents].sort((a, b) => a.start.localeCompare(b.start)) };
+  }
+  if (method === "POST" && segments.join("/") === "api/calendar/events") {
+    if (!Array.isArray(body.events)) error(400, "INVALID_CALENDAR_EVENTS", "日历事件格式无效");
+    const events: CalendarEvent[] = body.events.map((item: unknown) => {
+      const value = (item ?? {}) as Record<string, unknown>;
+      const title = typeof value.title === "string" ? value.title.trim().slice(0, 200) : "";
+      const start = typeof value.start === "string" ? value.start : "";
+      if (!title || !/^\d{4}-\d{2}-\d{2}/.test(start)) error(400, "INVALID_CALENDAR_EVENT", "日历事件标题或开始时间无效");
+      return {
+        id: typeof value.id === "string" && value.id ? value.id : crypto.randomUUID(),
+        title,
+        start,
+        end: typeof value.end === "string" ? value.end : start,
+        location: typeof value.location === "string" ? value.location.slice(0, 200) : "",
+        source: typeof value.source === "string" ? value.source.slice(0, 120) : "导入日历",
+        allDay: Boolean(value.allDay),
+      };
+    });
+    const previous = currentData().calendarEvents;
+    currentData().calendarEvents = body.replace === true
+      ? events
+      : [...previous.filter((item) => !events.some((next) => next.id === item.id)), ...events];
+    const auditLength = currentData().audit.length;
+    addAudit("calendar_events_imported", null, { count: events.length, replace: Boolean(body.replace) });
+    try {
+      return { events: currentData().calendarEvents, sync: await save() };
+    } catch (reason) {
+      currentData().calendarEvents = previous;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
+  }
+  if (segments.length === 4 && segments[0] === "api" && segments[1] === "calendar" && segments[2] === "events" && method === "DELETE") {
+    const previous = currentData().calendarEvents;
+    currentData().calendarEvents = previous.filter((item) => item.id !== segments[3]);
+    if (currentData().calendarEvents.length === previous.length) error(404, "CALENDAR_EVENT_NOT_FOUND", "未找到该日历事件");
+    addAudit("calendar_event_deleted", null, { eventId: segments[3] });
+    try {
+      return { ok: true, sync: await save() };
+    } catch (reason) {
+      currentData().calendarEvents = previous;
+      throw reason;
+    }
   }
   if (method === "GET" && segments.join("/") === "api/search") {
     const query = (parsedUrl.searchParams.get("q") ?? "").trim();
@@ -976,9 +1157,13 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (typeof body.description !== "string" || body.description.trim().length > 2000) {
       error(400, "INVALID_DESCRIPTION", "文件说明不能超过 2000 个字符");
     }
-    const previous = { filename: file.filename, description: file.description, updatedAt: file.updatedAt };
+    if (body.extractedText !== undefined && typeof body.extractedText !== "string") {
+      error(400, "INVALID_EXTRACTED_TEXT", "识别文字格式无效");
+    }
+    const previous = { filename: file.filename, description: file.description, extractedText: file.extractedText, updatedAt: file.updatedAt };
     file.filename = body.filename.trim();
     file.description = body.description.trim();
+    if (body.extractedText !== undefined) file.extractedText = body.extractedText.slice(0, 24000);
     file.updatedAt = new Date().toISOString();
     const auditLength = currentData().audit.length;
     addAudit("library_file_updated", null, { fileId: file.id, filename: file.filename });

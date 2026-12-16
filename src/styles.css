@@ -606,6 +606,32 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .notebook-list-item span { overflow: hidden; color: #78867d; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .notebook-list-item small { color: #9aa49c; font-size: 12px; }
 .notebook-empty { margin: 20px 8px; color: #87938c; font-size: 14px; line-height: 1.7; text-align: center; }
+.notebook-list-item { position: relative; padding-right: 76px; }
+.notebook-list-item > button:first-child { display: grid; gap: 5px; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.notebook-list-item > .text-button { position: absolute; top: 10px; right: 8px; font-size: 12px; }
+.file-action { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.file-action input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.rich-toolbar { display: flex; gap: 6px; padding: 5px; border: 1px solid #e4eae3; border-bottom: 0; border-radius: 7px 7px 0 0; background: #f8faf8; }
+.rich-toolbar button { min-width: 32px; min-height: 28px; border: 1px solid #e0e7e0; border-radius: 5px; color: #476052; background: #fff; font: inherit; cursor: pointer; }
+.rich-editor { flex: 1; min-height: 280px; max-height: 420px; padding: 11px; border: 1px solid #dfe6df; border-radius: 0 0 7px 7px; color: #344c40; background: #fff; font: inherit; line-height: 1.7; overflow-y: auto; outline: none; }
+.rich-editor:focus { border-color: #8db69a; box-shadow: 0 0 0 2px rgba(57, 121, 78, .12); }
+.rich-editor p { margin: 0 0 8px; }
+.daily-calendar { margin-top: 16px; padding: 14px; border: 1px solid #e4eae3; border-radius: 9px; background: #fff; }
+.daily-calendar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.daily-calendar-event { display: grid; gap: 4px; padding: 10px; border: 1px solid #edf1ec; border-radius: 7px; background: #fbfdfb; }
+.daily-calendar-event span { color: #7a887f; font-size: 12px; }
+.ai-chat-fab { position: fixed; right: 22px; bottom: 22px; z-index: 40; min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; color: #fff; background: #2f6b45; box-shadow: 0 8px 24px rgba(31, 83, 51, .28); cursor: pointer; }
+.ai-chat-panel { position: fixed; right: 22px; bottom: 78px; z-index: 41; width: min(380px, calc(100vw - 32px)); max-height: 60vh; display: flex; flex-direction: column; border: 1px solid #dfe6df; border-radius: 12px; background: #fff; box-shadow: 0 16px 50px rgba(28, 56, 39, .22); overflow: hidden; }
+.ai-chat-panel header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #edf1ec; }
+.ai-chat-panel header span { color: #87938c; font-size: 12px; }
+.ai-chat-log { flex: 1; min-height: 140px; padding: 12px 14px; overflow-y: auto; }
+.ai-chat-log article { margin-bottom: 12px; }
+.ai-chat-log article strong { display: block; margin-bottom: 4px; color: #486052; font-size: 12px; }
+.ai-chat-log article p { margin: 0; color: #3e4f45; font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.ai-chat-log article.assistant p { color: #2f6444; }
+.ai-chat-panel form { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #edf1ec; }
+.ai-chat-panel form input { flex: 1; min-width: 0; min-height: 36px; padding: 6px 9px; border: 1px solid #dfe6df; border-radius: 7px; font: inherit; }
+.todo-form-row .todo-check { display: flex; align-items: center; gap: 8px; }
 .notebook-editor { display: flex; flex-direction: column; gap: 8px; }
 .notebook-editor select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
 .notebook-editor > textarea { flex: 1; min-height: 280px; resize: vertical; }

@@ -4,8 +4,9 @@ import JSZip from "jszip";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
-import { aiProviders, analyzeAttachment, analyzeCaseAttachments, getDefaultAiPreferences, type AiPreferences } from "./ai";
-import type { Attachment, CaseRecord, DailyEntryKind, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import { aiProviders, analyzeAttachment, analyzeCaseAttachments, chatWithAi, getDefaultAiPreferences, ocrImage, type AiPreferences, type ChatTurn } from "./ai";
+import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
+import type { Attachment, CalendarEvent, CaseRecord, DailyEntryKind, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -17,6 +18,8 @@ type CasesResponse = { cases: CaseRecord[]; sync: SyncStatus };
 type SearchResult = {
   caseId: string | null;
   libraryFileId?: string;
+  noteId?: string;
+  dailyDate?: string;
   fileName?: string;
   caseTitle: string;
   stepId: string | null;
@@ -122,6 +125,56 @@ function escapeHtml(value: string): string {
   })[character] ?? character);
 }
 
+function distanceInMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (value: number) => value * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function parseIcs(text: string, source: string): CalendarEvent[] {
+  const events: CalendarEvent[] = [];
+  let current: Partial<CalendarEvent> | null = null;
+  const normalize = (value: string) => {
+    const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/.exec(value);
+    if (match) return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
+    const day = /^(\d{4})(\d{2})(\d{2})$/.exec(value);
+    return day ? `${day[1]}-${day[2]}-${day[3]}` : value;
+  };
+  for (const rawLine of text.replace(/\r\n/g, "\n").split("\n")) {
+    const line = rawLine.replace(/^ +/, "");
+    if (line === "BEGIN:VEVENT") {
+      current = { id: crypto.randomUUID(), source, allDay: false };
+    } else if (line === "END:VEVENT" && current) {
+      if (typeof current.title === "string" && typeof current.start === "string") {
+        events.push({
+          id: current.id ?? crypto.randomUUID(),
+          title: current.title,
+          start: current.start,
+          end: current.end ?? current.start,
+          location: current.location ?? "",
+          source,
+          allDay: Boolean(current.allDay),
+        });
+      }
+      current = null;
+    } else if (current && line.includes(":")) {
+      const separator = line.indexOf(":");
+      const key = line.slice(0, separator).split(";")[0].toUpperCase();
+      const value = line.slice(separator + 1).replace(/\\,/g, ",").replace(/\\n/g, "\n");
+      if (key === "SUMMARY") current.title = value;
+      if (key === "LOCATION") current.location = value;
+      if (key === "DTSTART") {
+        current.start = normalize(value);
+        current.allDay = value.length === 8;
+      }
+      if (key === "DTEND") current.end = normalize(value);
+    }
+  }
+  return events;
+}
+
 function App() {
   const [notebookLaunch] = useState(getNotebookLaunch);
   const [loading, setLoading] = useState(true);
@@ -168,6 +221,13 @@ function App() {
   const [todoEditing, setTodoEditing] = useState<TemporaryTodo | null>(null);
   const [todoReminderOpen, setTodoReminderOpen] = useState(false);
   const [todoFilter, setTodoFilter] = useState<"pending" | "completed">("pending");
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatTurn[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [locationAlerts, setLocationAlerts] = useState(false);
   const [selectionMenu, setSelectionMenu] = useState<{ text: string; x: number; y: number } | null>(null);
   const [hiddenAnalysisIds, setHiddenAnalysisIds] = useState<string[]>(() => {
     try {
@@ -243,6 +303,8 @@ function App() {
       setLibraryFiles(libraryResult.files);
       const noteResult = await api<{ notes: Note[] }>("/api/notes");
       setNotes(noteResult.notes);
+      const calendarResult = await api<{ events: CalendarEvent[] }>("/api/calendar/events");
+      setCalendarEvents(calendarResult.events);
       await refreshCases(null);
       setError("");
     } catch (reason) {
@@ -278,6 +340,30 @@ function App() {
       document.removeEventListener("visibilitychange", checkDate);
     };
   }, [handleError, loadWorkspace, today]);
+
+  useEffect(() => {
+    if (!locationAlerts || !navigator.geolocation) return;
+    const triggered = new Set<string>();
+    const watchId = navigator.geolocation.watchPosition((position) => {
+      for (const todo of todos) {
+        const location = todo.location;
+        if (todo.isCompleted || !location || location.lat === null || location.lng === null || triggered.has(todo.id)) continue;
+        const distance = distanceInMeters(
+          position.coords.latitude, position.coords.longitude,
+          location.lat, location.lng,
+        );
+        if (distance > location.radiusMeters) continue;
+        triggered.add(todo.id);
+        const message = `已到达提醒位置：${location.label}`;
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification(todo.title, { body: message });
+        } else {
+          window.alert(`${todo.title}\n${message}`);
+        }
+      }
+    }, () => undefined, { enableHighAccuracy: true, maximumAge: 60000 });
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [locationAlerts, todos]);
 
   useEffect(() => {
     const handleSelection = () => {
@@ -946,16 +1032,34 @@ function App() {
       dueDate: form.get("dueDate"),
       assignee: form.get("assignee"),
       isCompleted: todoEditing?.isCompleted ?? false,
+      repeat: form.get("repeat") || "none",
+      calendarSync: form.get("calendarSync") === "on",
+      location: {
+        label: String(form.get("locationLabel") ?? "").trim(),
+        lat: form.get("lat") ? Number(form.get("lat")) : null,
+        lng: form.get("lng") ? Number(form.get("lng")) : null,
+        radiusMeters: form.get("radiusMeters") ? Number(form.get("radiusMeters")) : 500,
+      },
     };
     setBusy(true);
     setError("");
     try {
-      const result = todoEditing
-        ? await api<{ todo: TemporaryTodo }>(`/api/todos/${todoEditing.id}`, { method: "PATCH", body: jsonBody(payload) })
-        : await api<{ todo: TemporaryTodo }>("/api/todos", { method: "POST", body: jsonBody(payload) });
-      setTodos((current) => todoEditing
-        ? current.map((todo) => todo.id === todoEditing.id ? result.todo : todo)
-        : [...current, result.todo]);
+      let savedTodo: TemporaryTodo;
+      let nextTodo: TemporaryTodo | null = null;
+      if (todoEditing) {
+        const result = await api<{ todo: TemporaryTodo; nextTodo: TemporaryTodo | null }>(`/api/todos/${todoEditing.id}`, { method: "PATCH", body: jsonBody(payload) });
+        savedTodo = result.todo;
+        nextTodo = result.nextTodo;
+      } else {
+        const result = await api<{ todo: TemporaryTodo }>("/api/todos", { method: "POST", body: jsonBody(payload) });
+        savedTodo = result.todo;
+      }
+      setTodos((current) => [
+        ...(nextTodo ? [nextTodo] : []),
+        ...(todoEditing
+          ? current.map((todo) => todo.id === todoEditing.id ? savedTodo : todo)
+          : [...current, savedTodo]),
+      ]);
       setTodoEditing(null);
       setTodoOpen(false);
     } catch (reason) {
@@ -976,7 +1080,7 @@ function App() {
     try {
       const result = await api<{ note: Note; sync: SyncStatus }>("/api/notes", {
         method: "POST",
-        body: jsonBody({ title, content, caseId, entryKind }),
+        body: jsonBody({ title, content, caseId, entryKind, format: "html" }),
       });
       setNotes((current) => [result.note, ...current]);
       setSync(result.sync);
@@ -1017,6 +1121,26 @@ function App() {
     }
   }
 
+  function convertNoteToTodo(note: Note) {
+    const date = noteDateKey(note);
+    setTodoEditing({
+      id: "",
+      title: note.title,
+      dueDate: date,
+      assignee: config?.username ?? "待分配",
+      isCompleted: false,
+      completedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      listDate: date,
+      entryKind: "todo",
+      repeat: "none",
+      location: null,
+      calendarSync: false,
+    });
+    setTodoOpen(true);
+  }
+
   function openNotebookWindow(noteId: string | null, caseId: string) {
     const noteWindow = window.open(getNotebookUrl(noteId, caseId), "_blank");
     if (!noteWindow) {
@@ -1032,7 +1156,7 @@ function App() {
     try {
       const result = await api<{ note: Note; sync: SyncStatus }>(`/api/notes/${note.id}`, {
         method: "PATCH",
-        body: jsonBody({ title, content, caseId }),
+        body: jsonBody({ title, content, caseId, format: "html" }),
       });
       setNotes((current) => [result.note, ...current.filter((item) => item.id !== note.id)]);
       setSync(result.sync);
@@ -1065,16 +1189,22 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      const result = await api<{ todo: TemporaryTodo }>(`/api/todos/${todo.id}`, {
+      const result = await api<{ todo: TemporaryTodo; nextTodo: TemporaryTodo | null }>(`/api/todos/${todo.id}`, {
         method: "PATCH",
         body: jsonBody({
           title: todo.title,
           dueDate: todo.dueDate,
           assignee: todo.assignee,
           isCompleted: !todo.isCompleted,
+          repeat: todo.repeat ?? "none",
+          location: todo.location ?? null,
+          calendarSync: Boolean(todo.calendarSync),
         }),
       });
-      setTodos((current) => current.map((item) => item.id === todo.id ? result.todo : item));
+      setTodos((current) => [
+        ...(result.nextTodo ? [result.nextTodo] : []),
+        ...current.map((item) => item.id === todo.id ? result.todo : item),
+      ]);
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -1195,6 +1325,76 @@ function App() {
     }
   }
 
+  function aiContext(): string {
+    const noteLines = notes.slice(0, 60).map((note) =>
+      `- [${note.listDate ?? noteDateKey(note)}] ${note.title}：${richTextToPlain(note.content).slice(0, 500)}`);
+    const todoLines = todos.slice(0, 80).map((todo) =>
+      `- ${todo.isCompleted ? "已完成" : "未完成"} ${todo.entryKind === "reminder" ? "提醒" : "待办"} ${todo.title}（截止 ${todo.dueDate}，经办 ${todo.assignee}）`);
+    const caseLines = cases.slice(0, 40).map((record) => `- 事项 ${record.title}：${record.description.slice(0, 240)}`);
+    const calendarLines = calendarEvents.slice(0, 40).map((event) => `- 日历 ${event.start} ${event.title}${event.location ? ` @${event.location}` : ""}`);
+    return [...noteLines, ...todoLines, ...caseLines, ...calendarLines].join("\n");
+  }
+
+  async function sendChat(question: string) {
+    const text = question.trim();
+    if (!text || !config?.aiEnabled || chatBusy) return;
+    setChatBusy(true);
+    setError("");
+    const history = chatMessages;
+    setChatMessages((current) => [...current, { role: "user", content: text }]);
+    setChatInput("");
+    try {
+      const answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
+      setChatMessages((current) => [...current, { role: "assistant", content: answer }]);
+    } catch (reason) {
+      handleError(reason);
+      setChatMessages((current) => [...current, { role: "assistant", content: "处理失败，请检查 AI 设置或稍后重试。" }]);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  async function importCalendarFile(file: File) {
+    const text = await file.text();
+    const events = parseIcs(text, file.name);
+    if (!events.length) throw new Error("未在文件中找到日历事件");
+    const result = await api<{ events: CalendarEvent[]; sync: SyncStatus }>("/api/calendar/events", {
+      method: "POST",
+      body: jsonBody({ events, replace: true }),
+    });
+    setCalendarEvents(result.events);
+    setSync(result.sync);
+  }
+
+  async function recognizeImage(file: File): Promise<string> {
+    if (!config?.aiEnabled) throw new Error("请先在 AI 设置中启用图片文字识别");
+    setOcrBusy(true);
+    try {
+      return await ocrImage(file, config.aiPreferences);
+    } finally {
+      setOcrBusy(false);
+    }
+  }
+
+  async function recognizeLibraryImage(file: LibraryFile) {
+    if (!/\.(png|jpe?g|webp|bmp|gif|avif)$/i.test(file.filename)) {
+      throw new Error("请选择图片文件后再识别文字");
+    }
+    const url = await getAttachmentUrl(file.objectKey, { filename: file.filename });
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("读取图片失败");
+    const blob = await response.blob();
+    const imageFile = new File([blob], file.filename, { type: blob.type || "image/png" });
+    const text = await recognizeImage(imageFile);
+    const result = await api<{ file: LibraryFile; sync: SyncStatus }>(`/api/library/${file.id}`, {
+      method: "PATCH",
+      body: jsonBody({ filename: file.filename, description: file.description, extractedText: text === "未识别到文字" ? "" : text }),
+    });
+    setLibraryFiles((current) => current.map((item) => item.id === file.id ? result.file : item));
+    setSync(result.sync);
+    return text;
+  }
+
   async function openSearchResult(result: SearchResult) {
     if (result.libraryFileId) {
       const file = libraryFiles.find((item) => item.id === result.libraryFileId);
@@ -1203,6 +1403,21 @@ function App() {
       setSearchOpen(false);
       if (file) await openAttachment(file);
       else handleError(new Error("搜索到的文件已不在文件库中，请刷新后重试"));
+      return;
+    }
+    if (result.noteId) {
+      setNotebookPage(true);
+      setLibraryPage(false);
+      setCaseListPage(false);
+      window.history.replaceState(null, "", getNotebookUrl(result.noteId, ""));
+    }
+    if (result.dailyDate) {
+      setNotebookPage(true);
+      setLibraryPage(false);
+      setCaseListPage(false);
+    }
+    if (result.noteId || result.dailyDate) {
+      setSearchOpen(false);
       return;
     }
     if (!result.caseId) return;
@@ -1502,12 +1717,14 @@ function App() {
               notes={notes}
               todos={todos}
               lists={dailyLists}
+              calendarEvents={calendarEvents}
               cases={cases}
               today={today}
               initialNoteId={notebookLaunch?.noteId ?? null}
               initialCaseId={notebookLaunch?.caseId ?? null}
               busy={busy}
               online={online}
+              locationAlerts={locationAlerts}
               onCreate={createNote}
               onUpdate={updateNote}
               onDelete={deleteNote}
@@ -1515,6 +1732,14 @@ function App() {
               onToggleTodo={toggleTodoCompleted}
               onDeleteTodo={deleteTodo}
               onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
+              onConvertNote={convertNoteToTodo}
+              onImportCalendar={importCalendarFile}
+              onToggleLocationAlerts={() => {
+                if (!locationAlerts && "Notification" in window && Notification.permission === "default") {
+                  void Notification.requestPermission();
+                }
+                setLocationAlerts((current) => !current);
+              }}
             />
           ) : libraryPage ? (
             <FileLibraryPage
@@ -1527,6 +1752,8 @@ function App() {
               onEdit={(file, filename, description) => updateLibraryFile(file, filename, description)}
               onDelete={(file) => void deleteLibraryFile(file)}
               onOpen={(file) => void openAttachment(file)}
+              onOcr={(file) => recognizeLibraryImage(file)}
+              ocrBusy={ocrBusy}
             />
           ) : caseListPage ? (
             <CaseListPage
@@ -1815,6 +2042,25 @@ function App() {
               <label>截止日期 <span className="required">*</span><input name="dueDate" type="date" required defaultValue={todoEditing?.dueDate ?? ""} /></label>
               <label>经办人 <span className="required">*</span><input name="assignee" required maxLength={80} defaultValue={todoEditing?.assignee ?? ""} /></label>
             </div>
+            <div className="todo-form-row">
+              <label>重复规则
+                <select name="repeat" defaultValue={todoEditing?.repeat ?? "none"}>
+                  <option value="none">不重复</option>
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="monthly">每月</option>
+                </select>
+              </label>
+              <label className="todo-check"><input name="calendarSync" type="checkbox" defaultChecked={Boolean(todoEditing?.calendarSync)} /> 同步到日历汇总</label>
+            </div>
+            <div className="todo-form-row">
+              <label>位置名称<input name="locationLabel" maxLength={160} defaultValue={todoEditing?.location?.label ?? ""} placeholder="例如：单位大门" /></label>
+              <label>半径（米）<input name="radiusMeters" type="number" min={100} max={10000} step={100} defaultValue={todoEditing?.location?.radiusMeters ?? 500} /></label>
+            </div>
+            <div className="todo-form-row">
+              <label>纬度<input name="lat" type="number" step="any" defaultValue={todoEditing?.location?.lat ?? ""} placeholder="可选" /></label>
+              <label>经度<input name="lng" type="number" step="any" defaultValue={todoEditing?.location?.lng ?? ""} placeholder="可选" /></label>
+            </div>
             <div className="modal-actions">
               <button type="button" className="secondary" onClick={() => { setTodoEditing(null); }}>清空</button>
               <button className="primary" disabled={busy}>{busy ? "正在保存…" : todoEditing ? "保存修改" : "新增待办"}</button>
@@ -1835,7 +2081,7 @@ function App() {
                 b.updatedAt.localeCompare(a.updatedAt))
               .map((todo) => (
               <article key={todo.id} className={todo.isCompleted ? "completed" : ""}>
-                <div><strong>{todo.title}</strong><span>截止 {todo.dueDate} · 经办人 {todo.assignee}</span></div>
+                <div><strong>{todo.title}</strong><span>截止 {todo.dueDate} · 经办人 {todo.assignee}{todo.repeat && todo.repeat !== "none" ? ` · 重复${todo.repeat === "daily" ? "每天" : todo.repeat === "weekly" ? "每周" : "每月"}` : ""}{todo.location?.label ? ` · 到达${todo.location.label}` : ""}</span></div>
                 <div>
                   <button className="text-button" onClick={() => setTodoEditing(todo)}>修改</button>
                   <button className="text-button" onClick={() => void toggleTodoCompleted(todo)}>{todo.isCompleted ? "恢复未完成" : "标记完成"}</button>
@@ -1881,6 +2127,21 @@ function App() {
           onClose={() => setAuditChecklistOpen(false)}
         />
       )}
+      <button type="button" className="ai-chat-fab" disabled={!config?.aiEnabled} onClick={() => setChatOpen((current) => !current)}>{chatOpen ? "关闭助手" : "AI 助手"}</button>
+      {chatOpen && (
+        <section className="ai-chat-panel">
+          <header><strong>AI 助手</strong><span>可询问笔记、待办与事项</span></header>
+          <div className="ai-chat-log">
+            {chatMessages.length === 0 && <p className="hint-text">例如：上周记了哪些待办？还有哪些提醒没有完成？</p>}
+            {chatMessages.map((message, index) => <article key={index} className={message.role}><strong>{message.role === "user" ? "我" : "助手"}</strong><p>{message.content}</p></article>)}
+          </div>
+          <form onSubmit={(event) => { event.preventDefault(); void sendChat(chatInput); }}>
+            <input aria-label="向 AI 提问" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="询问已写内容或让助手给出操作建议…" disabled={!config?.aiEnabled || chatBusy} />
+            <button className="primary" disabled={!config?.aiEnabled || chatBusy || !chatInput.trim()}>{chatBusy ? "思考中…" : "发送"}</button>
+          </form>
+          {!config?.aiEnabled && <p className="hint-text">请先在 AI 设置中填写 API Key。</p>}
+        </section>
+      )}
     </div>
   );
 }
@@ -1889,12 +2150,14 @@ function NotebookPage({
   notes,
   todos,
   lists,
+  calendarEvents,
   cases,
   today,
   initialNoteId,
   initialCaseId,
   busy,
   online,
+  locationAlerts,
   onCreate,
   onUpdate,
   onDelete,
@@ -1902,16 +2165,21 @@ function NotebookPage({
   onToggleTodo,
   onDeleteTodo,
   onEditTodo,
+  onConvertNote,
+  onImportCalendar,
+  onToggleLocationAlerts,
 }: {
   notes: Note[];
   todos: TemporaryTodo[];
   lists: DailyList[];
+  calendarEvents: CalendarEvent[];
   cases: CaseRecord[];
   today: string;
   initialNoteId: string | null;
   initialCaseId: string | null;
   busy: boolean;
   online: boolean;
+  locationAlerts: boolean;
   onCreate: (title: string, content: string, caseId: string | null, entryKind?: "idea" | "reminder") => Promise<Note | null>;
   onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
   onDelete: (note: Note) => Promise<boolean>;
@@ -1919,6 +2187,9 @@ function NotebookPage({
   onToggleTodo: (todo: TemporaryTodo) => void;
   onDeleteTodo: (todo: TemporaryTodo) => void;
   onEditTodo: (todo: TemporaryTodo) => void;
+  onConvertNote: (note: Note) => void;
+  onImportCalendar: (file: File) => Promise<void>;
+  onToggleLocationAlerts: () => void;
 }) {
   const initialNote = initialNoteId
     ? notes.find((note) => note.id === initialNoteId) ?? null
@@ -1927,48 +2198,67 @@ function NotebookPage({
   const [selectedId, setSelectedId] = useState<string | null>(() => initialNote?.id ?? null);
   const [titleDraft, setTitleDraft] = useState(() => initialNote?.title ?? "");
   const [contentDraft, setContentDraft] = useState(() => initialNote?.content ?? "");
+  const [formatDraft, setFormatDraft] = useState<"plain" | "html">(() => initialNote?.format ?? "plain");
   const [caseIdDraft, setCaseIdDraft] = useState(() => initialNote?.caseId ?? initialCaseId ?? "");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [saveRetry, setSaveRetry] = useState(0);
   const [captureKind, setCaptureKind] = useState<DailyEntryKind>("idea");
   const [captureText, setCaptureText] = useState("");
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const lastAttemptedDraft = useRef<string | null>(null);
   const selectedNote = notes.find((note) => note.id === selectedId) ?? null;
   const isDirty = selectedNote
-    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content || caseIdDraft !== (selectedNote.caseId ?? "")
+    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content ||
+      formatDraft !== (selectedNote.format ?? "plain") || caseIdDraft !== (selectedNote.caseId ?? "")
     : Boolean(titleDraft || contentDraft || caseIdDraft);
-  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft, caseIdDraft]);
+  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft, formatDraft, caseIdDraft]);
   const caseTitles = new Map(cases.map((record) => [record.id, record.title]));
   const dates = [...new Set([
     today,
     ...lists.map((list) => list.date),
     ...notes.map(noteDateKey),
     ...todos.map((todo) => todo.listDate ?? today),
+    ...calendarEvents.map((event) => event.start.slice(0, 10)),
   ])].sort((a, b) => b.localeCompare(a));
   const term = query.trim().toLocaleLowerCase();
   const dayNotes = notes.filter((note) => noteDateKey(note) === selectedDate);
   const dayTodos = todos.filter((todo) => (todo.listDate ?? today) === selectedDate);
   const filteredNotes = dayNotes.filter((note) =>
-    `${note.title}\n${note.content}\n${caseTitles.get(note.caseId ?? "") ?? ""}`
+    `${note.title}\n${richTextToPlain(note.content)}\n${caseTitles.get(note.caseId ?? "") ?? ""}`
       .toLocaleLowerCase().includes(term),
   );
   const filteredTodos = dayTodos.filter((todo) =>
     `${todo.title}\n${todo.assignee}`.toLocaleLowerCase().includes(term),
   );
+  const dayReminders = todos.filter((todo) => todo.entryKind === "reminder" && !todo.isCompleted && todo.dueDate === selectedDate);
+  const dayCalendar = calendarEvents.filter((event) => event.start.slice(0, 10) === selectedDate);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.innerHTML = selectedNote?.format === "html"
+      ? sanitizeRichText(selectedNote.content)
+      : plainToRichText(selectedNote?.content ?? "");
+    setContentDraft(selectedNote?.content ?? "");
+    setFormatDraft(selectedNote?.format ?? "plain");
+  }, [selectedId]);
 
   const saveDraft = useCallback(() => {
     if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
     lastAttemptedDraft.current = draftSignature;
     setNotice("正在自动保存…");
     void (async () => {
+      const content = formatDraft === "html" && editorRef.current
+        ? sanitizeRichText(editorRef.current.innerHTML)
+        : contentDraft;
       if (selectedNote) {
-        setNotice(await onUpdate(selectedNote, titleDraft.trim(), contentDraft, caseIdDraft || null)
+        setNotice(await onUpdate(selectedNote, titleDraft.trim(), content, caseIdDraft || null)
           ? "已自动保存"
           : "自动保存失败，可点击重试");
         return;
       }
-      const note = await onCreate(titleDraft.trim(), contentDraft, caseIdDraft || null);
+      const note = await onCreate(titleDraft.trim(), content, caseIdDraft || null);
       if (!note) {
         setNotice("自动保存失败，可点击重试");
         return;
@@ -1977,10 +2267,11 @@ function NotebookPage({
       setSelectedId(note.id);
       setTitleDraft(note.title);
       setContentDraft(note.content);
+      setFormatDraft(note.format ?? "html");
       setCaseIdDraft(note.caseId ?? "");
       setNotice("已自动保存");
     })();
-  }, [busy, caseIdDraft, contentDraft, draftSignature, isDirty, onCreate, onUpdate, online, selectedNote, today, titleDraft]);
+  }, [busy, caseIdDraft, contentDraft, draftSignature, formatDraft, isDirty, onCreate, onUpdate, online, selectedNote, titleDraft, today]);
 
   useEffect(() => {
     if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
@@ -1988,7 +2279,20 @@ function NotebookPage({
     return () => window.clearTimeout(timer);
   }, [busy, draftSignature, isDirty, online, saveDraft, saveRetry, titleDraft]);
 
-  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) {
+  function syncEditor() {
+    if (!editorRef.current) return;
+    setFormatDraft("html");
+    setContentDraft(sanitizeRichText(editorRef.current.innerHTML));
+    setNotice("");
+  }
+
+  function formatEditor(command: string) {
+    editorRef.current?.focus();
+    document.execCommand(command);
+    syncEditor();
+  }
+
+  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLSelectElement>) {
     const editor = event.currentTarget.closest(".notebook-editor");
     if (event.relatedTarget instanceof Node && editor?.contains(event.relatedTarget)) return;
     if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".notebook-heading")) return;
@@ -2001,6 +2305,7 @@ function NotebookPage({
     setSelectedId(note.id);
     setTitleDraft(note.title);
     setContentDraft(note.content);
+    setFormatDraft(note.format ?? "plain");
     setCaseIdDraft(note.caseId ?? "");
     setNotice("");
   }
@@ -2013,6 +2318,7 @@ function NotebookPage({
     setSelectedId(next?.id ?? null);
     setTitleDraft(next?.title ?? "");
     setContentDraft(next?.content ?? "");
+    setFormatDraft(next?.format ?? "plain");
     setCaseIdDraft(next?.caseId ?? "");
     setNotice("");
   }
@@ -2023,6 +2329,8 @@ function NotebookPage({
     setSelectedId(null);
     setTitleDraft("");
     setContentDraft("");
+    setFormatDraft("html");
+    if (editorRef.current) editorRef.current.innerHTML = "";
     setCaseIdDraft(initialCaseId ?? "");
     setNotice("");
   }
@@ -2033,7 +2341,7 @@ function NotebookPage({
     if (!text || busy || !online) return;
     if (captureKind === "idea") {
       const title = text.split("\n")[0].slice(0, 120) || "每日想法";
-      const note = await onCreate(title, text, initialCaseId ?? "", "idea");
+      const note = await onCreate(title, plainToRichText(text), initialCaseId ?? "", "idea");
       if (!note) {
         setNotice("加入今天清单失败，请重试");
         return;
@@ -2042,6 +2350,7 @@ function NotebookPage({
       setSelectedId(note.id);
       setTitleDraft(note.title);
       setContentDraft(note.content);
+      setFormatDraft(note.format ?? "html");
       setCaseIdDraft(note.caseId ?? "");
     } else {
       const todo = await onCreateTodo(text, captureKind, today);
@@ -2062,12 +2371,13 @@ function NotebookPage({
   }
 
   async function removeNote() {
-    if (!selectedNote || !window.confirm(`确定删除笔记“${selectedNote.title}”吗？此操作无法撤销。`)) return;
+    if (!selectedNote || !window.confirm("确定删除这条笔记吗？此操作无法撤销。")) return;
     if (!await onDelete(selectedNote)) return;
     const nextNote = dayNotes.find((note) => note.id !== selectedNote.id) ?? null;
     setSelectedId(nextNote?.id ?? null);
     setTitleDraft(nextNote?.title ?? "");
     setContentDraft(nextNote?.content ?? "");
+    setFormatDraft(nextNote?.format ?? "plain");
     setCaseIdDraft(nextNote?.caseId ?? "");
     setNotice("笔记已删除");
   }
@@ -2075,8 +2385,14 @@ function NotebookPage({
   return (
     <div className="notebook-page">
       <header className="notebook-heading">
-        <div><p className="eyebrow">每日清单 · 跨设备同步</p><h1>每日清单</h1><p>每天自动生成以日期命名的清单；想法、待办和提醒都记入当天，未完成待办在次日自动顺延。</p></div>
+        <div><p className="eyebrow">每日清单 · 富文本 · 跨设备同步</p><h1>每日清单</h1><p>每天自动生成日期清单；想法、待办和提醒都记入当天，未完成待办次日自动顺延，并可从搜索、日历和 AI 助手回溯。</p></div>
         <div className="daily-heading-actions">
+          <label className="secondary file-action">导入日历<input type="file" accept=".ics,text/calendar" disabled={!online || busy} onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) void onImportCalendar(file).then(() => setNotice("日历事件已导入")).catch((reason) => setNotice(reason instanceof Error ? reason.message : "日历导入失败"));
+            event.target.value = "";
+          }} /></label>
+          <button type="button" className={locationAlerts ? "primary" : "secondary"} onClick={onToggleLocationAlerts}>{locationAlerts ? "位置提醒已开启" : "开启位置提醒"}</button>
           <button type="button" className="secondary" disabled={selectedDate === today} onClick={() => selectDate(today)}>回到今天</button>
           <button type="button" className="primary" disabled={!online || busy} onClick={startNote}>＋ 新建笔记</button>
         </div>
@@ -2111,6 +2427,9 @@ function NotebookPage({
                 <div className="daily-todo-main">
                   <strong>{todo.title}</strong>
                   <span>{todo.entryKind === "reminder" ? "提醒" : "待办"} · 截止 {todo.dueDate} · 经办人 {todo.assignee}</span>
+                  {(todo.repeat && todo.repeat !== "none") && <small className="daily-carry-badge">重复：{todo.repeat === "daily" ? "每天" : todo.repeat === "weekly" ? "每周" : "每月"}</small>}
+                  {todo.location?.label && <small className="daily-carry-badge">到达 {todo.location.label} 时提醒</small>}
+                  {todo.calendarSync && <small className="daily-carry-badge">已同步日历</small>}
                   {todo.carriedFrom && <small className="daily-carry-badge">由 {todo.carriedFrom} 顺延{todo.originalDueDate && todo.originalDueDate !== todo.dueDate ? ` · 原定 ${todo.originalDueDate}` : ""}</small>}
                 </div>
                 <div className="daily-todo-actions">
@@ -2126,11 +2445,14 @@ function NotebookPage({
             <div className="daily-section-title">想法与笔记 <span>{dayNotes.length}</span></div>
             <div className="notebook-list">
               {filteredNotes.map((note) => (
-                <button type="button" key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`} disabled={busy} onClick={() => chooseNote(note)}>
-                  <strong>{note.title}</strong>
-                  <span>{note.content.trim().slice(0, 70) || "暂无内容"}</span>
-                  <small>{caseTitles.get(note.caseId ?? "") ? `事项：${caseTitles.get(note.caseId ?? "")} · ` : ""}{formatTime(note.updatedAt)}</small>
-                </button>
+                <article key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`}>
+                  <button type="button" disabled={busy} onClick={() => chooseNote(note)}>
+                    <strong>{note.title}</strong>
+                    <span>{richTextToPlain(note.content).slice(0, 70) || "暂无内容"}</span>
+                    <small>{caseTitles.get(note.caseId ?? "") ? `事项：${caseTitles.get(note.caseId ?? "")} · ` : ""}{formatTime(note.updatedAt)}</small>
+                  </button>
+                  <button type="button" className="text-button" disabled={!online || busy} onClick={() => onConvertNote(note)}>转为待办</button>
+                </article>
               ))}
               {filteredNotes.length === 0 && <p className="notebook-empty">{dayNotes.length ? "没有匹配的笔记" : "该清单还没有笔记"}</p>}
             </div>
@@ -2144,10 +2466,26 @@ function NotebookPage({
             <option value="">不关联事项</option>
             {cases.map((record) => <option key={record.id} value={record.id}>{record.title}</option>)}
           </select>
-          <label className="field-label" htmlFor="note-content">内容</label>
-          <textarea id="note-content" rows={18} maxLength={20000} value={contentDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setContentDraft(event.target.value); setNotice(""); }} placeholder="在这里记录你的想法、备忘或草稿…" />
+          <label className="field-label" htmlFor="note-content">富文本内容</label>
+          <div className="rich-toolbar" role="toolbar" aria-label="文本格式">
+            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("bold")}><strong>B</strong></button>
+            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("italic")}><em>I</em></button>
+            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("underline")}><u>U</u></button>
+            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("insertUnorderedList")}>列表</button>
+            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("insertOrderedList")}>编号</button>
+          </div>
+          <div
+            id="note-content"
+            ref={editorRef}
+            className="rich-editor"
+            contentEditable={online && !busy}
+            suppressContentEditableWarning
+            role="textbox"
+            aria-multiline="true"
+            onInput={syncEditor}
+          />
           <div className="notebook-editor-foot">
-            <span>{selectedNote ? `${selectedDate} · 上次更新：${formatTime(selectedNote.updatedAt)}` : `新笔记 · 将存入 ${today}`} · {contentDraft.length}/20000</span>
+            <span>{selectedNote ? `${selectedDate} · 上次更新：${formatTime(selectedNote.updatedAt)}` : `新笔记 · 将存入 ${today}`} · {richTextToPlain(contentDraft).length}/20000</span>
             <div>
               {notice && <span role="status">{notice}</span>}
               {notice.includes("失败") && <button type="button" className="text-button" disabled={!online || busy} onClick={retrySave}>重试</button>}
@@ -2157,6 +2495,15 @@ function NotebookPage({
           {!online && <p className="hint-text">离线时无法保存笔记；请恢复网络后重试。</p>}
         </div>
       </div>
+      <section className="daily-calendar">
+        <div className="daily-section-title">当天日历 <span>{dayReminders.length + dayCalendar.length}</span></div>
+        {dayReminders.length === 0 && dayCalendar.length === 0
+          ? <p className="daily-empty">当天没有提醒或已连接日历的事件。</p>
+          : <div className="daily-calendar-grid">
+              {dayReminders.map((todo) => <article key={`reminder-${todo.id}`} className="daily-calendar-event"><strong>{todo.title}</strong><span>每日提醒 · {todo.assignee}</span></article>)}
+              {dayCalendar.map((event) => <article key={event.id} className="daily-calendar-event"><strong>{event.title}</strong><span>{event.allDay ? "全天" : event.start.slice(11, 16)} · {event.location || event.source}</span></article>)}
+            </div>}
+      </section>
       <p className="notebook-storage-note">清单与事项数据保存在同一 OSS 数据对象中。此应用不提供独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
     </div>
   );
@@ -2172,6 +2519,8 @@ function FileLibraryPage({
   onEdit,
   onDelete,
   onOpen,
+  onOcr,
+  ocrBusy,
 }: {
   files: LibraryFile[];
   busy: boolean;
@@ -2182,6 +2531,8 @@ function FileLibraryPage({
   onEdit: (file: LibraryFile, filename: string, description: string) => Promise<void>;
   onDelete: (file: LibraryFile) => void;
   onOpen: (file: LibraryFile) => void;
+  onOcr: (file: LibraryFile) => Promise<string>;
+  ocrBusy: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [description, setDescription] = useState("");
@@ -2262,6 +2613,7 @@ function FileLibraryPage({
                 <td>{formatTime(file.updatedAt)}</td>
                 <td><div className="case-row-actions">
                   <button type="button" className="text-button" disabled={busy} onClick={() => onOpen(file)}>打开</button>
+                  {/\.(png|jpe?g|webp|bmp|gif|avif)$/i.test(file.filename) && <button type="button" className="text-button" disabled={!online || busy || ocrBusy} onClick={() => void onOcr(file).then((text) => window.alert(`识别结果已保存：${text.slice(0, 80)}`)).catch((reason) => window.alert(reason instanceof Error ? reason.message : "识别失败"))}>{ocrBusy ? "识别中…" : "识别文字"}</button>}
                   <button type="button" className="text-button" disabled={!online || busy} onClick={() => {
                     setEditingId(file.id);
                     setFilenameDraft(file.filename);

@@ -347,6 +347,72 @@ test("new notes and todos are bound to today's daily list", async (t) => {
   assert.ok(result.lists.some((list) => list.date === today));
 });
 
+test("rich text notes, todos and locations are searchable as plain text", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "采购备忘", content: "<p>预算里有一台<strong>咖啡机</strong></p>", format: "html" }),
+  });
+  await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "取材料", dueDate: "2026-12-16", assignee: "经办人", entryKind: "reminder",
+      location: { label: "档案馆", lat: 30.1, lng: 120.1, radiusMeters: 300 },
+    }),
+  });
+  const noteResults = await context.api("/api/search?q=" + encodeURIComponent("咖啡机"));
+  assert.ok(noteResults.results.some((item) => item.field === "笔记内容" && item.noteId));
+  const locationResults = await context.api("/api/search?q=" + encodeURIComponent("档案馆"));
+  assert.ok(locationResults.results.some((item) => item.field === "提醒位置"));
+});
+
+test("completing a repeating todo creates the next occurrence", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const created = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "周例会", dueDate: "2026-12-16", assignee: "经办人", repeat: "weekly",
+      calendarSync: true, location: { label: "会议室", lat: null, lng: null, radiusMeters: 500 },
+    }),
+  });
+  assert.equal(created.todo.repeat, "weekly");
+  assert.equal(created.todo.calendarSync, true);
+  const result = await context.api(`/api/todos/${created.todo.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      title: "周例会", dueDate: "2026-12-16", assignee: "经办人", isCompleted: true,
+      repeat: "weekly", calendarSync: true, location: created.todo.location,
+    }),
+  });
+  assert.ok(result.nextTodo);
+  assert.equal(result.nextTodo.dueDate, "2026-12-23");
+  assert.equal(result.nextTodo.listDate, "2026-12-23");
+  assert.equal(result.nextTodo.isCompleted, false);
+  assert.equal(result.nextTodo.originalDueDate, "2026-12-16");
+  const todos = await context.api("/api/todos");
+  assert.equal(todos.todos.length, 2);
+});
+
+test("calendar events can be imported, searched and deleted", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const imported = await context.api("/api/calendar/events", {
+    method: "POST",
+    body: JSON.stringify({
+      replace: true,
+      events: [{ id: "event-1", title: "项目例会", start: "2026-12-16T09:00:00", end: "2026-12-16T10:00:00", location: "三楼会议室", allDay: false }],
+    }),
+  });
+  assert.equal(imported.events.length, 1);
+  const results = await context.api("/api/search?q=" + encodeURIComponent("三楼会议室"));
+  assert.ok(results.results.some((item) => item.field === "事件地点"));
+  await context.api("/api/calendar/events/event-1", { method: "DELETE" });
+  const remaining = await context.api("/api/calendar/events");
+  assert.equal(remaining.events.length, 0);
+});
+
 test("bulk imports cases and safely deletes selected records", async (t) => {
   const context = await setup();
   t.after(() => context.close());
