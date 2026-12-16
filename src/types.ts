@@ -44,11 +44,22 @@ export type LibraryFile = {
   syncMessage: string;
 };
 
+export type DailyEntryKind = "idea" | "todo" | "reminder";
+
 export type Note = {
   id: string;
   title: string;
   content: string;
   caseId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  listDate?: string;
+  entryKind?: "idea" | "reminder";
+};
+
+export type DailyList = {
+  date: string;
+  title: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -127,5 +138,9 @@ export type TemporaryTodo = {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  listDate?: string;
+  entryKind?: "todo" | "reminder";
+  originalDueDate?: string;
+  carriedFrom?: string | null;
 };
 

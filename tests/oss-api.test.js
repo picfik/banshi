@@ -265,6 +265,88 @@ test("failed note sync rolls back the in-memory note change", async (t) => {
   assert.equal(notes.notes[0].content, "内容");
 });
 
+test("daily lists are generated and legacy notes move to their creation date", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const created = new Date(2024, 0, 2, 12, 0, 0);
+  const legacyDate = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, "0")}-${String(created.getDate()).padStart(2, "0")}`;
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    todos: [],
+    notes: [{
+      id: "legacy-note", title: "旧笔记", content: "按创建日期归位", caseId: null,
+      createdAt: created.toISOString(), updatedAt: created.toISOString(),
+    }],
+  })], { type: "application/json" }));
+
+  const result = await context.api("/api/daily-lists");
+  assert.ok(result.lists.some((list) => list.date === result.today));
+  assert.ok(result.lists.some((list) => list.date === legacyDate));
+  const notes = await context.api("/api/notes");
+  const note = notes.notes.find((item) => item.id === "legacy-note");
+  assert.equal(note.listDate, legacyDate);
+  assert.equal(note.entryKind, "idea");
+});
+
+test("unfinished todos carry forward once per target date", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const created = new Date(2024, 0, 2, 12, 0, 0);
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    notes: [],
+    todos: [{
+      id: "carry-todo", title: "未完成事项", dueDate: "2024-01-01", assignee: "经办人",
+      isCompleted: false, completedAt: null,
+      createdAt: created.toISOString(), updatedAt: created.toISOString(),
+    }],
+  })], { type: "application/json" }));
+
+  const before = (await context.api("/api/todos")).todos.find((item) => item.id === "carry-todo");
+  const previousListDate = before.listDate;
+  const target = "2099-12-16";
+  const first = await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: target }),
+  });
+  assert.equal(first.carried, 1);
+  const after = (await context.api("/api/todos")).todos.find((item) => item.id === "carry-todo");
+  assert.equal(after.listDate, target);
+  assert.equal(after.dueDate, target);
+  assert.equal(after.carriedFrom, previousListDate);
+  assert.equal(after.originalDueDate, "2024-01-01");
+
+  const second = await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: target }),
+  });
+  assert.equal(second.carried, 0);
+});
+
+test("new notes and todos are bound to today's daily list", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const { today } = await context.api("/api/daily-lists");
+  const note = await context.api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ title: "今日想法", content: "记录一条想法" }),
+  });
+  assert.equal(note.note.listDate, today);
+  assert.equal(note.note.entryKind, "idea");
+  const todo = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({ title: "今日提醒", dueDate: today, assignee: "经办人", entryKind: "reminder" }),
+  });
+  assert.equal(todo.todo.listDate, today);
+  assert.equal(todo.todo.entryKind, "reminder");
+  const result = await context.api("/api/daily-lists");
+  assert.ok(result.lists.some((list) => list.date === today));
+});
+
 test("bulk imports cases and safely deletes selected records", async (t) => {
   const context = await setup();
   t.after(() => context.close());

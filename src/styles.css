@@ -573,7 +573,28 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .notebook-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
 .notebook-heading h1 { margin: 0 0 7px; color: #233a31; font-size: 27px; }
 .notebook-heading p:last-child { margin: 0; color: #7d8b82; font-size: 14px; line-height: 1.7; }
-.notebook-heading > button { flex: 0 0 auto; }
+.notebook-heading > button, .daily-heading-actions { flex: 0 0 auto; }
+.daily-heading-actions { display: flex; align-items: center; gap: 8px; }
+.daily-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #e4eae3; border-radius: 8px; background: #fff; }
+.daily-toolbar label { color: #52645a; font-size: 14px; }
+.daily-toolbar select { min-height: 36px; padding: 0 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
+.daily-toolbar > span { margin-left: auto; color: #87938c; font-size: 13px; }
+.daily-capture { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 10px; margin-bottom: 16px; padding: 12px; border: 1px solid #d8e5db; border-radius: 9px; background: #f8fbf8; }
+.daily-capture select, .daily-capture input { min-height: 40px; padding: 8px 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
+.daily-capture .primary { min-width: 128px; }
+.daily-history-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 10px 12px; border: 1px solid #e6e1d2; border-radius: 8px; color: #7a6a3f; background: #fdfaf0; font-size: 13px; }
+.daily-section { margin-bottom: 18px; }
+.daily-section-title { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: #486052; font-size: 14px; font-weight: 700; }
+.daily-section-title span { min-width: 20px; height: 20px; display: inline-grid; place-items: center; border-radius: 10px; background: #edf4ee; color: #528164; font-size: 12px; }
+.daily-todo-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid #edf1ec; border-radius: 8px; }
+.daily-todo-item.completed { background: #f7f8f6; opacity: .72; }
+.daily-todo-item.completed strong { text-decoration: line-through; }
+.daily-todo-main { min-width: 0; display: grid; gap: 4px; }
+.daily-todo-main strong { overflow-wrap: anywhere; color: #344c40; font-size: 14px; }
+.daily-todo-main > span { color: #7a887f; font-size: 12px; }
+.daily-carry-badge { width: fit-content; padding: 2px 7px; border-radius: 10px; color: #8a6b2f; background: #fff4dc; font-size: 11px; }
+.daily-todo-actions { display: flex; flex: 0 0 auto; gap: 5px; }
+.daily-empty { margin: 8px; color: #87938c; font-size: 13px; text-align: center; }
 .notebook-layout { min-height: 510px; display: grid; grid-template-columns: minmax(220px, .75fr) minmax(0, 1.8fr); gap: 16px; }
 .notebook-list-panel, .notebook-editor { min-width: 0; padding: 15px; border: 1px solid #e4eae3; border-radius: 9px; background: #fff; }
 .notebook-list-panel .case-list-search { width: 100%; }
@@ -610,11 +631,18 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
   .notebook-list { max-height: 220px; }
   .notebook-editor { min-height: 420px; }
   .notebook-heading { align-items: flex-start; }
+  .daily-capture { grid-template-columns: 1fr; }
+  .daily-capture .primary { width: 100%; }
+  .daily-todo-item { align-items: flex-start; flex-direction: column; }
 }
 
 @media (max-width: 480px) {
   .notebook-heading { flex-direction: column; }
-  .notebook-heading > button { width: 100%; }
+  .notebook-heading > button, .daily-heading-actions { width: 100%; }
+  .daily-heading-actions > button { flex: 1; }
+  .daily-toolbar { align-items: flex-start; flex-direction: column; }
+  .daily-toolbar > span { margin-left: 0; }
+  .daily-history-notice { align-items: flex-start; flex-direction: column; }
   .notebook-editor-foot { align-items: flex-start; flex-direction: column; }
   .notebook-editor-foot > div { width: 100%; flex-wrap: wrap; }
   .notebook-editor-foot .primary { flex: 1; }

@@ -1,4 +1,4 @@
-import type { Analysis, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
+import type { Analysis, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -27,6 +27,7 @@ type StoredData = {
   cases: StoredCase[];
   todos: TemporaryTodo[];
   notes: Note[];
+  dailyLists: DailyList[];
   library: StoredLibraryFile[];
   audit: AuditEntry[];
   settings: { procurementModes: ProcurementMode[]; ai: AiPreferences };
@@ -114,6 +115,7 @@ function newData(): StoredData {
     cases: [],
     todos: [],
     notes: [],
+    dailyLists: [],
     library: [],
     audit: [],
     settings: { procurementModes: structuredClone(defaultModes), ai: getDefaultAiPreferences() },
@@ -125,6 +127,89 @@ function isNotFound(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const value = error as Record<string, unknown>;
   return value.code === "NoSuchKey" || value.status === 404 || value.statusCode === 404;
+}
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function localDateKey(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function dateKeyFromValue(value?: string | null): string | null {
+  if (typeof value !== "string" || !value) return null;
+  if (DATE_KEY_PATTERN.test(value)) return value;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : localDateKey(parsed);
+}
+
+function isValidDateKey(value: unknown): value is string {
+  return typeof value === "string" && DATE_KEY_PATTERN.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+}
+
+function createDailyList(date: string): DailyList {
+  const at = new Date().toISOString();
+  return { date, title: date, createdAt: at, updatedAt: at };
+}
+
+function pushDailyAudit(store: StoredData, action: string, detail: Record<string, unknown>): void {
+  store.audit.push({ id: crypto.randomUUID(), actor: ACTOR, action, caseId: null, detail, at: new Date().toISOString() });
+}
+
+function prepareDailyLists(store: StoredData, targetDate: string, carryOver = true): { changed: boolean; carried: number; list: DailyList } {
+  if (!isValidDateKey(targetDate)) error(400, "INVALID_DAILY_DATE", "清单日期无效");
+  if (!Array.isArray(store.dailyLists)) store.dailyLists = [];
+  let changed = false;
+  let carried = 0;
+  let list = store.dailyLists.find((item) => item.date === targetDate);
+  if (!list) {
+    list = createDailyList(targetDate);
+    store.dailyLists.push(list);
+    changed = true;
+  }
+  const ensureList = (date: string | null | undefined) => {
+    if (!date || !isValidDateKey(date) || store.dailyLists.some((item) => item.date === date)) return;
+    store.dailyLists.push(createDailyList(date));
+    changed = true;
+  };
+  for (const note of store.notes ?? []) {
+    const originDate = dateKeyFromValue(note.createdAt) ?? targetDate;
+    if (!isValidDateKey(note.listDate)) {
+      note.listDate = originDate;
+      changed = true;
+    }
+    if (!note.entryKind) {
+      note.entryKind = "idea";
+      changed = true;
+    }
+    ensureList(note.listDate);
+  }
+  for (const todo of store.todos ?? []) {
+    if (!isValidDateKey(todo.listDate)) {
+      todo.listDate = dateKeyFromValue(todo.createdAt) ?? targetDate;
+      changed = true;
+    }
+    if (!todo.entryKind) {
+      todo.entryKind = "todo";
+      changed = true;
+    }
+    if (!todo.originalDueDate && isValidDateKey(todo.dueDate)) {
+      todo.originalDueDate = todo.dueDate;
+      changed = true;
+    }
+    ensureList(todo.listDate);
+    if (carryOver && !todo.isCompleted && isValidDateKey(todo.listDate) && todo.listDate < targetDate) {
+      const from = todo.listDate;
+      todo.carriedFrom = from;
+      if (isValidDateKey(todo.dueDate) && todo.dueDate < targetDate) todo.dueDate = targetDate;
+      todo.listDate = targetDate;
+      todo.updatedAt = new Date().toISOString();
+      changed = true;
+      carried += 1;
+      ensureList(targetDate);
+      pushDailyAudit(store, "todo_carried_over", { todoId: todo.id, title: todo.title, from, to: targetDate });
+    }
+  }
+  return { changed, carried, list };
 }
 
 async function readJson<T>(key: string): Promise<T> {
@@ -198,12 +283,21 @@ async function ensureLoaded(): Promise<void> {
             if (!Array.isArray(procurementStep.attachments)) procurementStep.attachments = [];
           }
         });
+        const prepared = prepareDailyLists(remote, localDateKey());
         remote.sync = { status: "success", message: "已从 OSS 读取最新数据", updatedAt: new Date().toISOString() };
         data = remote;
         syncStatus(data.sync);
+        if (prepared.changed) {
+          try {
+            await save();
+          } catch {
+            // 数据已在内存中完成迁移；同步失败状态由 save() 对外广播。
+          }
+        }
       } catch (error) {
         if (!isNotFound(error)) throw error;
         data = newData();
+        prepareDailyLists(data, localDateKey());
         await save();
       }
     })().catch((error: unknown) => {
@@ -602,6 +696,22 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   if (method === "GET" && segments.join("/") === "api/notes") {
     return { notes: [...currentData().notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) };
   }
+  const sortedDailyLists = () => [...currentData().dailyLists].sort((a, b) => b.date.localeCompare(a.date));
+  if (method === "GET" && segments.join("/") === "api/daily-lists") {
+    return { lists: sortedDailyLists(), today: localDateKey(), sync: getSync() };
+  }
+  if (method === "POST" && segments.join("/") === "api/daily-lists/ensure") {
+    const requested = body.date === undefined ? localDateKey() : body.date;
+    if (!isValidDateKey(requested)) error(400, "INVALID_DAILY_DATE", "清单日期无效");
+    const prepared = prepareDailyLists(currentData(), requested, true);
+    return {
+      date: requested,
+      list: prepared.list,
+      lists: sortedDailyLists(),
+      carried: prepared.carried,
+      sync: prepared.changed ? await save() : getSync(),
+    };
+  }
   const resolveNoteCaseId = (value: unknown, current: string | null = null): string | null => {
     if (value === undefined) return current;
     if (value === null || value === "") return null;
@@ -616,15 +726,24 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (content.length > 20000) error(400, "INVALID_NOTE_CONTENT", "笔记内容不能超过 20000 个字符");
     const now = new Date().toISOString();
     const caseId = resolveNoteCaseId(body.caseId);
-    const note: Note = { id: crypto.randomUUID(), title, content, caseId, createdAt: now, updatedAt: now };
+    const listDate = body.listDate === undefined ? localDateKey() : body.listDate;
+    if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "笔记所属清单日期无效");
+    const entryKind = body.entryKind === "reminder" ? "reminder" : "idea";
+    const note: Note = {
+      id: crypto.randomUUID(), title, content, caseId,
+      createdAt: now, updatedAt: now, listDate, entryKind,
+    };
+    const dailyListsBefore = structuredClone(currentData().dailyLists);
+    prepareDailyLists(currentData(), listDate, false);
     currentData().notes.push(note);
     const auditLength = currentData().audit.length;
-    addAudit("note_created", null, { noteId: note.id, title });
+    addAudit("note_created", null, { noteId: note.id, title, listDate, entryKind });
     try {
       return { note, sync: await save() };
     } catch (reason) {
       currentData().notes = currentData().notes.filter((item) => item.id !== note.id);
       currentData().audit.length = auditLength;
+      currentData().dailyLists = dailyListsBefore;
       throw reason;
     }
   }
@@ -681,10 +800,27 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
     if (!assignee || assignee.length > 80) error(400, "INVALID_TODO_ASSIGNEE", "经办人必填且不能超过 80 个字符");
     const now = new Date().toISOString();
-    const todo: TemporaryTodo = { id: crypto.randomUUID(), title, dueDate, assignee, isCompleted: false, completedAt: null, createdAt: now, updatedAt: now };
+    const listDate = body.listDate === undefined ? localDateKey() : body.listDate;
+    if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
+    const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
+    const todo: TemporaryTodo = {
+      id: crypto.randomUUID(), title, dueDate, assignee,
+      isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
+      listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
+    };
+    const dailyListsBefore = structuredClone(currentData().dailyLists);
+    prepareDailyLists(currentData(), listDate, false);
     currentData().todos.push(todo);
-    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee });
-    return { todo, sync: await save() };
+    const auditLength = currentData().audit.length;
+    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind });
+    try {
+      return { todo, sync: await save() };
+    } catch (reason) {
+      currentData().todos = currentData().todos.filter((item) => item.id !== todo.id);
+      currentData().audit.length = auditLength;
+      currentData().dailyLists = dailyListsBefore;
+      throw reason;
+    }
   }
   if (segments.length === 3 && segments[0] === "api" && segments[1] === "todos" && method === "PATCH") {
     const todo = currentData().todos.find((item) => item.id === segments[2]);
