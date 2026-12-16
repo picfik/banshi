@@ -125,6 +125,13 @@ function escapeHtml(value: string): string {
   })[character] ?? character);
 }
 
+function normalizeDueDate(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  const match = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/.exec(text);
+  if (!match) return text;
+  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+}
+
 function distanceInMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (value: number) => value * Math.PI / 180;
   const dLat = toRad(lat2 - lat1);
@@ -1029,7 +1036,7 @@ function App() {
     const form = new FormData(event.currentTarget);
     const payload = {
       title: form.get("title"),
-      dueDate: form.get("dueDate"),
+      dueDate: normalizeDueDate(form.get("dueDate")),
       assignee: form.get("assignee"),
       isCompleted: todoEditing?.isCompleted ?? false,
       repeat: form.get("repeat") || "none",
@@ -2055,10 +2062,10 @@ function App() {
             <span>一键打印全部未完成待办，按截止日期排序</span>
             <button type="button" className="secondary" onClick={printPendingTodos}>打印未完成待办</button>
           </div>
-          <form className="todo-form" onSubmit={(event) => void saveTodo(event)}>
+          <form key={todoEditing?.id ?? "new"} className="todo-form" onSubmit={(event) => void saveTodo(event)}>
             <label>事件名称 <span className="required">*</span><input name="title" required maxLength={160} defaultValue={todoEditing?.title ?? ""} /></label>
             <div className="todo-form-row">
-              <label>截止日期 <span className="required">*</span><input name="dueDate" type="date" required defaultValue={todoEditing?.dueDate ?? ""} /></label>
+              <label>截止日期 <span className="required">*</span><input name="dueDate" type="date" required defaultValue={todoEditing?.dueDate ?? today} /></label>
               <label>经办人 <span className="required">*</span><input name="assignee" required maxLength={80} defaultValue={todoEditing?.assignee ?? ""} /></label>
             </div>
             <div className="todo-form-row">
