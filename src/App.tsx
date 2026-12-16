@@ -1105,6 +1105,8 @@ function App() {
     entryKind: "todo" | "reminder",
     dueDate: string,
   ): Promise<TemporaryTodo | null> {
+    const normalized = normalizeDueDate(dueDate);
+    const finalDueDate = /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : toDateKey();
     setBusy(true);
     setError("");
     try {
@@ -1112,10 +1114,10 @@ function App() {
         method: "POST",
         body: jsonBody({
           title,
-          dueDate,
+          dueDate: finalDueDate,
           assignee: config?.username ?? "待分配",
           entryKind,
-          listDate: today,
+          listDate: finalDueDate,
         }),
       });
       setTodos((current) => [...current, result.todo]);

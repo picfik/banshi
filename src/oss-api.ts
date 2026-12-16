@@ -148,6 +148,12 @@ function isValidDateKey(value: unknown): value is string {
   return typeof value === "string" && DATE_KEY_PATTERN.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
 }
 
+function normalizeDateValue(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  const match = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/.exec(text);
+  return match ? `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}` : text;
+}
+
 const REPEAT_VALUES = new Set<TodoRepeat>(["none", "daily", "weekly", "monthly"]);
 
 function parseRepeat(value: unknown): TodoRepeat {
@@ -888,13 +894,13 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   }
   if (method === "POST" && segments.join("/") === "api/todos") {
     const title = typeof body.title === "string" ? body.title.trim() : "";
-    const dueDate = typeof body.dueDate === "string" ? body.dueDate : "";
+    const dueDate = normalizeDateValue(body.dueDate);
     const assignee = typeof body.assignee === "string" ? body.assignee.trim() : "";
     if (!title || title.length > 160) error(400, "INVALID_TODO_TITLE", "事件名称必填且不能超过 160 个字符");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
+    if (!isValidDateKey(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
     if (!assignee || assignee.length > 80) error(400, "INVALID_TODO_ASSIGNEE", "经办人必填且不能超过 80 个字符");
     const now = new Date().toISOString();
-    const listDate = body.listDate === undefined ? localDateKey() : body.listDate;
+    const listDate = body.listDate === undefined ? localDateKey() : normalizeDateValue(body.listDate);
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
     const repeat = parseRepeat(body.repeat);
@@ -924,10 +930,10 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const todo = currentData().todos.find((item) => item.id === segments[2]);
     if (!todo) error(404, "TODO_NOT_FOUND", "未找到该临时待办");
     const title = typeof body.title === "string" ? body.title.trim() : "";
-    const dueDate = typeof body.dueDate === "string" ? body.dueDate : "";
+    const dueDate = normalizeDateValue(body.dueDate);
     const assignee = typeof body.assignee === "string" ? body.assignee.trim() : "";
     if (!title || title.length > 160) error(400, "INVALID_TODO_TITLE", "事件名称必填且不能超过 160 个字符");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
+    if (!isValidDateKey(dueDate)) error(400, "INVALID_TODO_DUE_DATE", "请选择有效的截止日期");
     if (!assignee || assignee.length > 80) error(400, "INVALID_TODO_ASSIGNEE", "经办人必填且不能超过 80 个字符");
     if (body.isCompleted !== undefined && typeof body.isCompleted !== "boolean") error(400, "INVALID_TODO_STATUS", "待办完成状态必须为布尔值");
     const previous = structuredClone(todo);

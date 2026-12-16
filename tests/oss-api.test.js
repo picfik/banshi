@@ -395,6 +395,17 @@ test("completing a repeating todo creates the next occurrence", async (t) => {
   assert.equal(todos.todos.length, 2);
 });
 
+test("todos accept slash-formatted due dates", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const result = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({ title: "归一化日期", dueDate: "2026/12/16", assignee: "经办人" }),
+  });
+  assert.equal(result.todo.dueDate, "2026-12-16");
+  assert.equal(result.todo.listDate, "2026-12-16");
+});
+
 test("calendar events can be imported, searched and deleted", async (t) => {
   const context = await setup();
   t.after(() => context.close());
