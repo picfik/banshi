@@ -293,7 +293,44 @@ test("daily lists are generated and legacy notes move to their creation date", a
   assert.equal(note.entryKind, "idea");
 });
 
-test("unfinished document todos are carried into the next daily document", async (t) => {
+test("unfinished todos from earlier documents appear in today's document", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const todayKey = dateKey(new Date());
+  const old = new Date(2024, 0, 1, 12, 0, 0);
+  const oldKey = dateKey(old);
+  const at = old.toISOString();
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    calendarEvents: [],
+    notes: [{
+      id: "doc-old", title: oldKey, content: "<p>完成报告</p>", caseId: null,
+      createdAt: at, updatedAt: at, listDate: oldKey, entryKind: "daily", format: "html", isDailyDocument: true,
+    }],
+    todos: [{
+      id: "todo-1", title: "完成报告", dueDate: oldKey, assignee: "经办人",
+      isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
+      listDate: oldKey, entryKind: "todo", originalDueDate: oldKey,
+      sourceNoteId: "doc-old", sourceText: "完成报告",
+    }],
+  })], { type: "application/json" }));
+
+  await context.api("/api/todos");
+  const notes = await context.api("/api/notes");
+  const todayDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === todayKey);
+  assert.ok(todayDoc);
+  assert.ok(todayDoc.content.includes('data-todo-id="todo-1"'));
+  assert.ok(todayDoc.content.includes("顺延自"));
+  const todos = await context.api("/api/todos");
+  const todo = todos.todos.find((item) => item.id === "todo-1");
+  assert.equal(todo.listDate, todayKey);
+  assert.equal(todo.sourceNoteId, todayDoc.id);
+});
+
+test("future daily documents do not pre-carry unfinished todos", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -308,14 +345,14 @@ test("unfinished document todos are carried into the next daily document", async
     audit: [],
     calendarEvents: [],
     notes: [{
-      id: "doc-1", title: firstKey, content: "<p>完成报告</p>", caseId: null,
+      id: "doc-future", title: firstKey, content: "<p>完成报告</p>", caseId: null,
       createdAt: at, updatedAt: at, listDate: firstKey, entryKind: "daily", format: "html", isDailyDocument: true,
     }],
     todos: [{
-      id: "todo-1", title: "完成报告", dueDate: firstKey, assignee: "经办人",
+      id: "todo-future", title: "完成报告", dueDate: firstKey, assignee: "经办人",
       isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
       listDate: firstKey, entryKind: "todo", originalDueDate: firstKey,
-      sourceNoteId: "doc-1", sourceText: "完成报告",
+      sourceNoteId: "doc-future", sourceText: "完成报告",
     }],
   })], { type: "application/json" }));
 
@@ -326,13 +363,11 @@ test("unfinished document todos are carried into the next daily document", async
   const notes = await context.api("/api/notes");
   const nextDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === secondKey);
   assert.ok(nextDoc);
-  assert.ok(nextDoc.content.includes('data-todo-id="todo-1"'));
-  assert.ok(nextDoc.content.includes("顺延自"));
+  assert.ok(!nextDoc.content.includes('data-todo-id="todo-future"'));
   const todos = await context.api("/api/todos");
-  const todo = todos.todos.find((item) => item.id === "todo-1");
-  assert.equal(todo.listDate, secondKey);
-  assert.equal(todo.sourceNoteId, nextDoc.id);
-  assert.ok(todo.carriedFrom);
+  const todo = todos.todos.find((item) => item.id === "todo-future");
+  assert.equal(todo.listDate, firstKey);
+  assert.equal(todo.sourceNoteId, "doc-future");
 });
 
 test("global search finds every daily list by date", async (t) => {
@@ -351,7 +386,7 @@ test("global search finds every daily list by date", async (t) => {
   assert.ok(result.results.some((item) => item.field === "清单日期" && item.dailyDate === legacyDate));
 });
 
-test("unfinished todos carry forward once per target date", async (t) => {
+test("carrying unfinished todos to today is idempotent", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   const created = new Date(2024, 0, 2, 12, 0, 0);
@@ -367,25 +402,27 @@ test("unfinished todos carry forward once per target date", async (t) => {
     }],
   })], { type: "application/json" }));
 
+  const target = (() => {
+    const date = new Date();
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  })();
   const before = (await context.api("/api/todos")).todos.find((item) => item.id === "carry-todo");
-  const previousListDate = before.listDate;
-  const target = "2099-12-16";
+  assert.equal(before.listDate, target);
+  assert.equal(before.dueDate, target);
+  assert.equal(before.originalDueDate, "2024-01-01");
+
   const first = await context.api("/api/daily-lists/ensure", {
     method: "POST",
     body: JSON.stringify({ date: target }),
   });
-  assert.equal(first.carried, 1);
-  const after = (await context.api("/api/todos")).todos.find((item) => item.id === "carry-todo");
-  assert.equal(after.listDate, target);
-  assert.equal(after.dueDate, target);
-  assert.equal(after.carriedFrom, previousListDate);
-  assert.equal(after.originalDueDate, "2024-01-01");
-
+  assert.equal(first.carried, 0);
   const second = await context.api("/api/daily-lists/ensure", {
     method: "POST",
     body: JSON.stringify({ date: target }),
   });
   assert.equal(second.carried, 0);
+  const after = (await context.api("/api/todos")).todos.find((item) => item.id === "carry-todo");
+  assert.equal(after.listDate, target);
 });
 
 test("new notes and todos are bound to today's daily list", async (t) => {

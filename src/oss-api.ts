@@ -232,6 +232,8 @@ function ensureDailyDocument(store: StoredData, date: string): { note: Note; cre
 
 function prepareDailyLists(store: StoredData, targetDate: string, carryOver = true): { changed: boolean; carried: number; list: DailyList } {
   if (!isValidDateKey(targetDate)) error(400, "INVALID_DAILY_DATE", "清单日期无效");
+  const currentDate = localDateKey();
+  const shouldCarry = carryOver && targetDate <= currentDate;
   if (!Array.isArray(store.dailyLists)) store.dailyLists = [];
   let changed = false;
   let carried = 0;
@@ -272,7 +274,7 @@ function prepareDailyLists(store: StoredData, targetDate: string, carryOver = tr
       changed = true;
     }
     ensureList(todo.listDate);
-    if (carryOver && !todo.isCompleted && isValidDateKey(todo.listDate) && todo.listDate < targetDate) {
+    if (shouldCarry && !todo.isCompleted && isValidDateKey(todo.listDate) && todo.listDate < targetDate) {
       const from = todo.listDate;
       todo.carriedFrom = from;
       if (isValidDateKey(todo.dueDate) && todo.dueDate < targetDate) todo.dueDate = targetDate;

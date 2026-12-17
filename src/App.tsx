@@ -2218,7 +2218,8 @@ function DailyDocumentPage({
   onImportCalendar: (file: File) => Promise<void>;
   onToggleLocationAlerts: () => void;
 }) {
-  const [selectedDate, setSelectedDate] = useState(() => initialDate ?? today);
+  const todayKey = today || toDateKey();
+  const [selectedDate, setSelectedDate] = useState(() => initialDate ?? (today || toDateKey()));
   const [notice, setNotice] = useState("");
   const [quillReady, setQuillReady] = useState(false);
   const [dirtyTick, setDirtyTick] = useState(0);
@@ -2230,7 +2231,8 @@ function DailyDocumentPage({
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
   const dayReminders = todos.filter((todo) => todo.entryKind === "reminder" && !todo.isCompleted && todo.dueDate === selectedDate);
   const dayCalendar = calendarEvents.filter((event) => event.start.slice(0, 10) === selectedDate);
-  const markedTodos = todos.filter((todo) => !todo.isCompleted && todo.sourceNoteId === documentNote?.id);
+  const markedTodos = todos.filter((todo) =>
+    !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
 
   useEffect(() => {
     let disposed = false;
@@ -2327,10 +2329,10 @@ function DailyDocumentPage({
     if (!date || date === selectedDate) return;
     if (dirtyRef.current && !window.confirm("当前文档有未保存的修改，确定切换日期吗？")) return;
     setMenu(null);
+    setSelectedDate(date);
     setNotice("正在生成当日文档…");
     try {
       await onEnsureDate(date);
-      setSelectedDate(date);
       setNotice("");
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "日期切换失败");
@@ -2407,8 +2409,8 @@ function DailyDocumentPage({
       <div className="daily-toolbar">
         <label htmlFor="daily-date">文档日期</label>
         <input id="daily-date" type="date" value={selectedDate} disabled={busy} onChange={(event) => void selectDate(event.target.value)} />
-        <button type="button" className="secondary" disabled={selectedDate === today || busy} onClick={() => void selectDate(today)}>今天</button>
-        <span>未完成待办 {markedTodos.length} 项 · 今天是 {today}</span>
+        <button type="button" className="secondary" disabled={selectedDate === todayKey || busy} onClick={() => void selectDate(todayKey)}>今天</button>
+        <span>未完成待办 {markedTodos.length} 项 · 今天是 {todayKey}</span>
       </div>
       <div className="document-status" role="status">{notice || `文档日期：${selectedDate}`}</div>
       <section className="daily-document-panel">
