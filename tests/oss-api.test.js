@@ -356,6 +356,8 @@ test("each page load syncs pending todos into today's document without duplicate
   const doc = first.notes.find((note) => note.id === "doc-today");
   assert.ok(doc.content.includes('data-todo-id="todo-today"'));
   assert.ok(doc.content.includes('data-todo-check="todo-today"'));
+  assert.ok(doc.content.indexOf("待办区域") < doc.content.indexOf('data-todo-id="todo-today"'));
+  assert.ok(doc.content.indexOf('data-todo-id="todo-today"') < doc.content.indexOf("笔记区域"));
   assert.equal(doc.content.split('data-todo-id="todo-today"').length - 1, 1);
   assert.equal((await context.api("/api/todos")).todos[0].sourceNoteId, "doc-today");
 
@@ -363,6 +365,39 @@ test("each page load syncs pending todos into today's document without duplicate
   const second = await context.api("/api/notes");
   const docAgain = second.notes.find((note) => note.id === "doc-today");
   assert.equal(docAgain.content.split('data-todo-id="todo-today"').length - 1, 1);
+});
+
+test("daily document migrates legacy mixed content into todo and note sections", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const date = new Date();
+  const todayKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const at = date.toISOString();
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    notes: [{
+      id: "legacy-doc", title: todayKey,
+      content: '<p>随手记的想法</p><p><span class="todo-checkbox" data-todo-check="legacy-todo">☐</span><span class="todo-mark" data-todo-id="legacy-todo">迁移待办</span></p><p>继续记笔记</p>',
+      caseId: null, createdAt: at, updatedAt: at, listDate: todayKey,
+      entryKind: "daily", format: "html", isDailyDocument: true,
+    }],
+    todos: [{
+      id: "legacy-todo", title: "迁移待办", dueDate: todayKey, assignee: "经办人",
+      isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
+      listDate: todayKey, entryKind: "todo", originalDueDate: todayKey,
+      sourceNoteId: "legacy-doc", sourceText: "迁移待办",
+    }],
+  })], { type: "application/json" }));
+
+  await context.api("/api/todos");
+  const { notes } = await context.api("/api/notes");
+  const doc = notes.find((note) => note.id === "legacy-doc");
+  assert.ok(doc.content.indexOf("待办区域") < doc.content.indexOf('data-todo-id="legacy-todo"'));
+  assert.ok(doc.content.indexOf('data-todo-id="legacy-todo"') < doc.content.indexOf("笔记区域"));
+  assert.ok(doc.content.indexOf("随手记的想法") > doc.content.indexOf("笔记区域"));
+  assert.ok(doc.content.indexOf("继续记笔记") > doc.content.indexOf("笔记区域"));
 });
 
 test("all unfinished todos including future ones are pulled into today's document", async (t) => {

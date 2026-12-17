@@ -182,6 +182,32 @@ function pushDailyAudit(store: StoredData, action: string, detail: Record<string
   store.audit.push({ id: crypto.randomUUID(), actor: ACTOR, action, caseId: null, detail, at: new Date().toISOString() });
 }
 
+const TODO_SECTION_TITLE = "<p><strong>待办区域</strong></p>";
+const NOTE_SECTION_TITLE = "<p><strong>笔记区域</strong></p>";
+
+function ensureDocumentSections(content: string): string {
+  const todoIndex = content.indexOf(TODO_SECTION_TITLE);
+  const noteIndex = content.indexOf(NOTE_SECTION_TITLE);
+  if (todoIndex >= 0 && noteIndex >= 0 && todoIndex < noteIndex) return content;
+  const source = content.split(TODO_SECTION_TITLE).join("").split(NOTE_SECTION_TITLE).join("");
+  const todoBlocks: string[] = [];
+  const noteBlocks: string[] = [];
+  const pattern = /<(p|div|h[1-6]|ul|ol|blockquote)\b[^>]*>[\s\S]*?<\/\1>/gi;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source))) {
+    const gap = source.slice(lastIndex, match.index);
+    if (gap.trim()) noteBlocks.push(gap.trim());
+    const block = match[0];
+    if (block.includes("data-todo-id=")) todoBlocks.push(block);
+    else if (block.trim() !== "<p><br></p>") noteBlocks.push(block.trim());
+    lastIndex = match.index + block.length;
+  }
+  const tail = source.slice(lastIndex);
+  if (tail.trim()) noteBlocks.push(tail.trim());
+  return `${TODO_SECTION_TITLE}${todoBlocks.join("")}${NOTE_SECTION_TITLE}${noteBlocks.join("") || "<p><br></p>"}`;
+}
+
 function syncDailyDocument(store: StoredData, date: string): { note: Note; created: boolean; changed: boolean } {
   const at = new Date().toISOString();
   let note = store.notes.find((item) => item.isDailyDocument && item.listDate === date);
@@ -203,6 +229,9 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
     created = true;
   }
   let changed = created;
+  const beforeSections = note.content;
+  note.content = ensureDocumentSections(note.content);
+  if (note.content !== beforeSections) changed = true;
   for (const todo of store.todos ?? []) {
     if (todo.listDate !== date) continue;
     const text = todo.sourceText ?? todo.title;
@@ -214,7 +243,10 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
       const carry = todo.carriedFrom
         ? ` <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom)}）</span>`
         : "";
-      note.content = `${note.content.replace(/^<p><br><\/p>/, "")}<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
+      const noteIndex = note.content.indexOf(NOTE_SECTION_TITLE);
+      const insertAt = noteIndex >= 0 ? noteIndex : note.content.length;
+      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
+      note.content = `${note.content.slice(0, insertAt)}${todoBlock}${note.content.slice(insertAt)}`;
       changed = true;
     } else {
       if (!note.content.includes(checkbox)) {

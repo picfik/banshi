@@ -628,6 +628,7 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .daily-quill-editor { min-height: 520px; font: inherit; font-size: 15px; line-height: 1.8; }
 .daily-quill-editor .ql-container { border: 0; font: inherit; }
 .daily-quill-editor .ql-editor { min-height: 520px; padding: 20px 22px; font: inherit; line-height: 1.8; }
+.daily-quill-editor .ql-editor p:has(> strong:only-child) { margin: 14px 0 8px; padding: 6px 10px; border-left: 3px solid #5c8f6c; border-radius: 4px; background: #f1f7f2; color: #2f5e42; }
 .daily-quill-editor .todo-checkbox { display: inline-block; min-width: 16px; margin-right: 6px; border: 1px solid #5c8066; border-radius: 3px; background: #fff; color: #365e43; line-height: 1.2; text-align: center; cursor: pointer; }
 .daily-quill-editor .todo-checkbox.checked { border-color: #2f6b45; background: #e7f4ec; color: #2f6b45; }
 .daily-quill-editor .todo-mark { padding: 1px 3px; border-bottom: 2px solid #d9a441; border-radius: 3px; background: #fff4d8; cursor: pointer; }

@@ -2276,7 +2276,7 @@ function DailyDocumentPage({
       const quill = new Quill(editorHostRef.current, {
         theme: "snow",
         modules: { toolbar: "#daily-quill-toolbar" },
-        placeholder: "在这里写下今天的想法、安排和待办；选中文字右键可加为待办。",
+        placeholder: "在下方笔记区域写下今天的想法和安排；选中文字右键可加为待办。",
       });
       quill.on("text-change", () => {
         dirtyRef.current = true;
@@ -2364,13 +2364,18 @@ function DailyDocumentPage({
       return;
     }
     const quill = quillRef.current;
-    const todo = await onCreateTextTodo(menu.text, documentNote.id);
+    const text = menu.text;
+    const todo = await onCreateTextTodo(text, documentNote.id);
     if (quill && todo) {
-      quill.insertText(menu.index, "☐", "todoCheck", todo.id);
-      quill.formatText(menu.index + 1, menu.length, "todo", todo.id);
+      quill.deleteText(menu.index, menu.length);
+      const noteHeadingIndex = quill.getText().indexOf("笔记区域");
+      const insertAt = noteHeadingIndex >= 0 ? noteHeadingIndex : Math.max(0, quill.getLength() - 1);
+      quill.insertText(insertAt, text, "todo", todo.id);
+      quill.insertText(insertAt, "☐", "todoCheck", todo.id);
+      quill.insertText(insertAt + 1 + text.length, "\n");
       dirtyRef.current = true;
       setDirtyTick((value) => value + 1);
-      setNotice("已加为当天待办，文字已标记");
+      setNotice("已移到待办区域并标记");
     } else {
       setNotice("加为待办失败");
     }
@@ -2432,7 +2437,7 @@ function DailyDocumentPage({
   return (
     <div className="notebook-page" onClick={() => setMenu(null)}>
       <header className="notebook-heading">
-        <div><p className="eyebrow">每日文档 · 自动创建 · 跨设备同步</p><h1>每日清单</h1><p>每天一份文档，笔记和待办都在正文里编辑；选中文字右键即可加为当天待办。</p></div>
+        <div><p className="eyebrow">每日文档 · 自动创建 · 跨设备同步</p><h1>每日清单</h1><p>每天一份文档，上方是待办区域、下方是笔记区域；选中文字右键即可加为当天待办。</p></div>
       </header>
       <div className="daily-toolbar">
         <label htmlFor="daily-date">文档日期</label>
