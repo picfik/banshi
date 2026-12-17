@@ -330,6 +330,41 @@ test("unfinished todos from earlier documents appear in today's document", async
   assert.equal(todo.sourceNoteId, todayDoc.id);
 });
 
+test("each page load syncs pending todos into today's document without duplicates", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const date = new Date();
+  const todayKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const at = date.toISOString();
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    calendarEvents: [],
+    notes: [{
+      id: "doc-today", title: todayKey, content: "<p><br></p>", caseId: null,
+      createdAt: at, updatedAt: at, listDate: todayKey, entryKind: "daily", format: "html", isDailyDocument: true,
+    }],
+    todos: [{
+      id: "todo-today", title: "同步待办", dueDate: todayKey, assignee: "经办人",
+      isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
+      listDate: todayKey, entryKind: "todo", originalDueDate: todayKey,
+    }],
+  })], { type: "application/json" }));
+
+  await context.api("/api/todos");
+  const first = await context.api("/api/notes");
+  const doc = first.notes.find((note) => note.id === "doc-today");
+  assert.ok(doc.content.includes('data-todo-id="todo-today"'));
+  assert.equal(doc.content.split('data-todo-id="todo-today"').length - 1, 1);
+  assert.equal((await context.api("/api/todos")).todos[0].sourceNoteId, "doc-today");
+
+  await context.api("/api/todos");
+  const second = await context.api("/api/notes");
+  const docAgain = second.notes.find((note) => note.id === "doc-today");
+  assert.equal(docAgain.content.split('data-todo-id="todo-today"').length - 1, 1);
+});
+
 test("future daily documents do not pre-carry unfinished todos", async (t) => {
   const context = await setup();
   t.after(() => context.close());

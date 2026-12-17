@@ -197,37 +197,48 @@ function pushDailyAudit(store: StoredData, action: string, detail: Record<string
   store.audit.push({ id: crypto.randomUUID(), actor: ACTOR, action, caseId: null, detail, at: new Date().toISOString() });
 }
 
-function ensureDailyDocument(store: StoredData, date: string): { note: Note; created: boolean } {
-  const existing = store.notes.find((note) => note.isDailyDocument && note.listDate === date);
-  if (existing) return { note: existing, created: false };
-  const carried = store.todos.filter((todo) =>
-    !todo.isCompleted && todo.listDate === date && Boolean(todo.carriedFrom) && Boolean(todo.sourceText),
-  );
+function syncDailyDocument(store: StoredData, date: string): { note: Note; created: boolean; changed: boolean } {
   const at = new Date().toISOString();
-  const content = carried.length
-    ? carried.map((todo) =>
-        `<p><span class="todo-mark" data-todo-id="${escapeHtml(todo.id)}">${escapeHtml(todo.sourceText ?? todo.title)}</span> <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom ?? "")}）</span></p>`,
-      ).join("")
-    : "<p><br></p>";
-  const note: Note = {
-    id: crypto.randomUUID(),
-    title: date,
-    content,
-    caseId: null,
-    createdAt: at,
-    updatedAt: at,
-    listDate: date,
-    entryKind: "daily",
-    format: "html",
-    isDailyDocument: true,
-  };
-  store.notes.push(note);
-  for (const todo of carried) {
-    todo.sourceNoteId = note.id;
-    todo.sourceText ??= todo.title;
-    todo.updatedAt = at;
+  let note = store.notes.find((item) => item.isDailyDocument && item.listDate === date);
+  let created = false;
+  if (!note) {
+    note = {
+      id: crypto.randomUUID(),
+      title: date,
+      content: "<p><br></p>",
+      caseId: null,
+      createdAt: at,
+      updatedAt: at,
+      listDate: date,
+      entryKind: "daily",
+      format: "html",
+      isDailyDocument: true,
+    };
+    store.notes.push(note);
+    created = true;
   }
-  return { note, created: true };
+  let changed = created;
+  for (const todo of store.todos ?? []) {
+    if (todo.isCompleted || todo.listDate !== date) continue;
+    const text = todo.sourceText ?? todo.title;
+    if (!text) continue;
+    const marker = `data-todo-id="${todo.id}"`;
+    if (!note.content.includes(marker)) {
+      const carry = todo.carriedFrom
+        ? ` <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom)}）</span>`
+        : "";
+      note.content = `${note.content.replace(/^<p><br><\/p>/, "")}<p><span class="todo-mark" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
+      changed = true;
+    }
+    if (todo.sourceNoteId !== note.id || todo.sourceText !== text) {
+      todo.sourceNoteId = note.id;
+      todo.sourceText = text;
+      todo.updatedAt = at;
+      changed = true;
+    }
+  }
+  if (changed) note.updatedAt = at;
+  return { note, created, changed };
 }
 
 function prepareDailyLists(store: StoredData, targetDate: string, carryOver = true): { changed: boolean; carried: number; list: DailyList } {
@@ -286,14 +297,8 @@ function prepareDailyLists(store: StoredData, targetDate: string, carryOver = tr
       pushDailyAudit(store, "todo_carried_over", { todoId: todo.id, title: todo.title, from, to: targetDate });
     }
   }
-  const dailyDocument = ensureDailyDocument(store, targetDate);
-  if (dailyDocument.created) changed = true;
-  for (const todo of store.todos ?? []) {
-    if (todo.listDate === targetDate && todo.sourceText && !todo.sourceNoteId) {
-      todo.sourceNoteId = dailyDocument.note.id;
-      changed = true;
-    }
-  }
+  const dailyDocument = syncDailyDocument(store, targetDate);
+  if (dailyDocument.changed) changed = true;
   return { changed, carried, list };
 }
 

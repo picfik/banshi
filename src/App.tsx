@@ -2298,7 +2298,7 @@ function DailyDocumentPage({
 
   useEffect(() => {
     const quill = quillRef.current;
-    if (!quill || !quillReady || !documentNote) return;
+    if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
     quill.root.innerHTML = sanitizeRichText(documentNote.content);
     lastSavedRef.current = documentNote.content;
     dirtyRef.current = false;
