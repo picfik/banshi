@@ -140,7 +140,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [cases, setCases] = useState<CaseRecord[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => sessionStorage.getItem("banshi-selected-case"));
   const selectedIdRef = useRef<string | null>(null);
   const [selectedCase, setSelectedCase] = useState<CaseRecord | null>(null);
   const [sync, setSync] = useState<SyncStatus>({ status: "not_configured", message: "等待加载", updatedAt: null });
@@ -225,6 +225,8 @@ function App() {
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
+    if (selectedId) sessionStorage.setItem("banshi-selected-case", selectedId);
+    else sessionStorage.removeItem("banshi-selected-case");
   }, [selectedId]);
 
   const refreshCases = useCallback(async (caseId: string | null) => {
