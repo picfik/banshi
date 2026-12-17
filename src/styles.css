@@ -577,7 +577,9 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .daily-heading-actions { display: flex; align-items: center; gap: 8px; }
 .daily-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #e4eae3; border-radius: 8px; background: #fff; }
 .daily-toolbar label { color: #52645a; font-size: 14px; }
-.daily-toolbar select { min-height: 36px; padding: 0 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
+.daily-toolbar select, .daily-toolbar input[type="date"] { min-height: 36px; padding: 0 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }
+.daily-toolbar input[type="date"] { min-width: 160px; cursor: pointer; }
+.daily-toolbar .secondary { min-height: 36px; padding: 0 12px; }
 .daily-toolbar > span { margin-left: auto; color: #87938c; font-size: 13px; }
 .daily-capture { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 10px; margin-bottom: 16px; padding: 12px; border: 1px solid #d8e5db; border-radius: 9px; background: #f8fbf8; }
 .daily-capture select, .daily-capture input { min-height: 40px; padding: 8px 10px; border: 1px solid #dfe6df; border-radius: 7px; color: #405148; background: #fff; font: inherit; }

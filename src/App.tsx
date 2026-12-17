@@ -3,7 +3,7 @@ import type { ChangeEvent, FocusEvent, FormEvent } from "react";
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, getDefaultAiPreferences, type AiPreferences, type ChatTurn } from "./ai-presets";
 import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
-import type { Attachment, CalendarEvent, CaseRecord, DailyEntryKind, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import type { Attachment, CalendarEvent, CaseRecord, DailyEntryKind, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -24,7 +24,7 @@ type SearchResult = {
   field: string;
   snippet: string;
 };
-type NotebookLaunch = { noteId: string | null; caseId: string | null };
+type NotebookLaunch = { noteId: string | null; caseId: string | null; date: string | null };
 type ConfigResponse = {
   username: string;
   stages: Stage[];
@@ -48,15 +48,18 @@ function getNotebookLaunch(): NotebookLaunch | null {
   const params = new URLSearchParams(window.location.search);
   const noteId = params.get("notebookNote");
   const caseId = params.get("notebookCase");
-  return noteId || caseId ? { noteId, caseId } : null;
+  const date = params.get("notebookDate");
+  return noteId || caseId || date ? { noteId, caseId, date } : null;
 }
 
-function getNotebookUrl(noteId: string | null, caseId: string): string {
+function getNotebookUrl(noteId: string | null, caseId: string, date: string | null = null): string {
   const url = new URL(window.location.href);
   url.searchParams.delete("notebookNote");
   url.searchParams.delete("notebookCase");
+  url.searchParams.delete("notebookDate");
   if (noteId) url.searchParams.set("notebookNote", noteId);
-  url.searchParams.set("notebookCase", caseId);
+  if (caseId) url.searchParams.set("notebookCase", caseId);
+  if (date) url.searchParams.set("notebookDate", date);
   return url.toString();
 }
 
@@ -180,7 +183,7 @@ function parseIcs(text: string, source: string): CalendarEvent[] {
 }
 
 function App() {
-  const [notebookLaunch] = useState(getNotebookLaunch);
+  const [notebookLaunch, setNotebookLaunch] = useState(getNotebookLaunch);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -206,7 +209,7 @@ function App() {
   const [caseListNotice, setCaseListNotice] = useState("");
   const [libraryFiles, setLibraryFiles] = useState<LibraryFile[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [dailyLists, setDailyLists] = useState<DailyList[]>([]);
+
   const [today, setToday] = useState(() => toDateKey());
   const [notebookPage, setNotebookPage] = useState(() => notebookLaunch !== null);
   const [libraryNotice, setLibraryNotice] = useState("");
@@ -293,11 +296,10 @@ function App() {
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
-      const ensured = await api<{ lists: DailyList[]; today: string }>("/api/daily-lists/ensure", {
+      const ensured = await api<{ today: string }>("/api/daily-lists/ensure", {
         method: "POST",
         body: jsonBody({}),
       });
-      setDailyLists(ensured.lists);
       setToday(ensured.today);
       const cfg = await api<ConfigResponse>("/api/config");
       setConfig(cfg);
@@ -328,12 +330,11 @@ function App() {
     const checkDate = () => {
       const current = toDateKey();
       if (current === today) return;
-      void api<{ lists: DailyList[]; today: string }>("/api/daily-lists/ensure", {
+      void api<{ today: string }>("/api/daily-lists/ensure", {
         method: "POST",
         body: jsonBody({ date: current }),
       })
         .then((result) => {
-          setDailyLists(result.lists);
           setToday(result.today);
           return loadWorkspace();
         })
@@ -1461,18 +1462,14 @@ function App() {
       else handleError(new Error("搜索到的文件已不在文件库中，请刷新后重试"));
       return;
     }
-    if (result.noteId) {
-      setNotebookPage(true);
-      setLibraryPage(false);
-      setCaseListPage(false);
-      window.history.replaceState(null, "", getNotebookUrl(result.noteId, ""));
-    }
-    if (result.dailyDate) {
-      setNotebookPage(true);
-      setLibraryPage(false);
-      setCaseListPage(false);
-    }
     if (result.noteId || result.dailyDate) {
+      const note = result.noteId ? notes.find((item) => item.id === result.noteId) ?? null : null;
+      const date = result.dailyDate ?? (note ? noteDateKey(note) : null);
+      setNotebookLaunch({ noteId: result.noteId ?? null, caseId: note?.caseId ?? "", date });
+      setNotebookPage(true);
+      setLibraryPage(false);
+      setCaseListPage(false);
+      window.history.replaceState(null, "", getNotebookUrl(result.noteId ?? "", note?.caseId ?? "", date));
       setSearchOpen(false);
       return;
     }
@@ -1684,7 +1681,7 @@ function App() {
         <div className="global-search-wrap">
           <form className="global-search" role="search" onSubmit={(event) => void searchGlobal(event)}>
             <span aria-hidden="true">⌕</span>
-            <input aria-label="全域搜索" placeholder="搜索事项、办理记录、材料和文件库…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
+            <input aria-label="全域搜索" placeholder="搜索事项、每日清单、笔记、待办、材料和文件库…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
             <button disabled={searching || !searchQuery.trim()}>{searching ? "搜索中…" : "搜索"}</button>
           </form>
           {searchOpen && (
@@ -1693,11 +1690,11 @@ function App() {
               {searchResults.map((result, index) => (
                 <button className="search-result" key={`${result.caseId ?? result.libraryFileId}-${result.stepId}-${result.field}-${index}`} onClick={() => void openSearchResult(result)}>
                   <strong>{result.fileName ?? result.caseTitle}</strong>
-                  <span>{result.libraryFileId ? `文件库 · ${result.field}` : `${result.stepTitle ? `${result.stepTitle} · ` : ""}${result.field}`}</span>
+                  <span>{result.dailyDate ? `${result.dailyDate} · ` : ""}{result.libraryFileId ? `文件库 · ${result.field}` : `${result.stepTitle ? `${result.stepTitle} · ` : ""}${result.field}`}</span>
                   <small>{result.snippet}</small>
                 </button>
               ))}
-              {searchResults.length === 0 && <p className="search-empty">试试事项名称、办理记录、材料文本或文件库名称与说明中的关键词。</p>}
+              {searchResults.length === 0 && <p className="search-empty">试试事项名称、清单日期、笔记内容、待办、办理记录、材料文本或文件库名称与说明中的关键词。</p>}
             </div>
           )}
         </div>
@@ -1770,14 +1767,15 @@ function App() {
           {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
           {notebookPage ? (
             <NotebookPage
+              key={`${notebookLaunch?.noteId ?? ""}:${notebookLaunch?.date ?? ""}:${notebookLaunch?.caseId ?? ""}`}
               notes={notes}
               todos={todos}
-              lists={dailyLists}
               calendarEvents={calendarEvents}
               cases={cases}
               today={today}
               initialNoteId={notebookLaunch?.noteId ?? null}
               initialCaseId={notebookLaunch?.caseId ?? null}
+              initialDate={notebookLaunch?.date ?? null}
               busy={busy}
               online={online}
               locationAlerts={locationAlerts}
@@ -2209,12 +2207,12 @@ function App() {
 function NotebookPage({
   notes,
   todos,
-  lists,
   calendarEvents,
   cases,
   today,
   initialNoteId,
   initialCaseId,
+  initialDate,
   busy,
   online,
   locationAlerts,
@@ -2231,12 +2229,12 @@ function NotebookPage({
 }: {
   notes: Note[];
   todos: TemporaryTodo[];
-  lists: DailyList[];
   calendarEvents: CalendarEvent[];
   cases: CaseRecord[];
   today: string;
   initialNoteId: string | null;
   initialCaseId: string | null;
+  initialDate: string | null;
   busy: boolean;
   online: boolean;
   locationAlerts: boolean;
@@ -2254,13 +2252,12 @@ function NotebookPage({
   const initialNote = initialNoteId
     ? notes.find((note) => note.id === initialNoteId) ?? null
     : initialCaseId ? null : notes.find((note) => noteDateKey(note) === today) ?? notes[0] ?? null;
-  const [selectedDate, setSelectedDate] = useState(() => initialNote ? noteDateKey(initialNote) : today);
+  const [selectedDate, setSelectedDate] = useState(() => initialDate ?? (initialNote ? noteDateKey(initialNote) : today));
   const [selectedId, setSelectedId] = useState<string | null>(() => initialNote?.id ?? null);
   const [titleDraft, setTitleDraft] = useState(() => initialNote?.title ?? "");
   const [contentDraft, setContentDraft] = useState(() => initialNote?.content ?? "");
   const [formatDraft, setFormatDraft] = useState<"plain" | "html">(() => initialNote?.format ?? "plain");
   const [caseIdDraft, setCaseIdDraft] = useState(() => initialNote?.caseId ?? initialCaseId ?? "");
-  const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [saveRetry, setSaveRetry] = useState(0);
   const [captureKind, setCaptureKind] = useState<DailyEntryKind>("idea");
@@ -2274,23 +2271,8 @@ function NotebookPage({
     : Boolean(titleDraft || contentDraft || caseIdDraft);
   const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft, formatDraft, caseIdDraft]);
   const caseTitles = new Map(cases.map((record) => [record.id, record.title]));
-  const dates = [...new Set([
-    today,
-    ...lists.map((list) => list.date),
-    ...notes.map(noteDateKey),
-    ...todos.map((todo) => todo.listDate ?? today),
-    ...calendarEvents.map((event) => event.start.slice(0, 10)),
-  ])].sort((a, b) => b.localeCompare(a));
-  const term = query.trim().toLocaleLowerCase();
   const dayNotes = notes.filter((note) => noteDateKey(note) === selectedDate);
   const dayTodos = todos.filter((todo) => (todo.listDate ?? today) === selectedDate);
-  const filteredNotes = dayNotes.filter((note) =>
-    `${note.title}\n${richTextToPlain(note.content)}\n${caseTitles.get(note.caseId ?? "") ?? ""}`
-      .toLocaleLowerCase().includes(term),
-  );
-  const filteredTodos = dayTodos.filter((todo) =>
-    `${todo.title}\n${todo.assignee}`.toLocaleLowerCase().includes(term),
-  );
   const dayReminders = todos.filter((todo) => todo.entryKind === "reminder" && !todo.isCompleted && todo.dueDate === selectedDate);
   const dayCalendar = calendarEvents.filter((event) => event.start.slice(0, 10) === selectedDate);
 
@@ -2459,9 +2441,8 @@ function NotebookPage({
       </header>
       <div className="daily-toolbar">
         <label htmlFor="daily-date">清单日期</label>
-        <select id="daily-date" value={selectedDate} disabled={busy} onChange={(event) => selectDate(event.target.value)}>
-          {dates.map((date) => <option key={date} value={date}>{date}{date === today ? "（今天）" : ""}</option>)}
-        </select>
+        <input id="daily-date" type="date" value={selectedDate} disabled={busy} onChange={(event) => selectDate(event.target.value)} />
+        <button type="button" className="secondary" disabled={selectedDate === today || busy} onClick={() => selectDate(today)}>今天</button>
         <span>今天是 {today}</span>
       </div>
       {selectedDate === today ? (
@@ -2479,10 +2460,9 @@ function NotebookPage({
       )}
       <div className="notebook-layout">
         <aside className="notebook-list-panel">
-          <label className="case-list-search"><span>⌕</span><input aria-label="搜索本清单" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索本清单" /></label>
           <div className="daily-section">
             <div className="daily-section-title">待办与提醒 <span>{dayTodos.length}</span></div>
-            {filteredTodos.map((todo) => (
+            {dayTodos.map((todo) => (
               <article key={todo.id} className={`daily-todo-item ${todo.isCompleted ? "completed" : ""}`}>
                 <div className="daily-todo-main">
                   <strong>{todo.title}</strong>
@@ -2499,12 +2479,12 @@ function NotebookPage({
                 </div>
               </article>
             ))}
-            {filteredTodos.length === 0 && <p className="daily-empty">{dayTodos.length ? "没有匹配的待办或提醒" : "该清单暂无待办或提醒"}</p>}
+            {dayTodos.length === 0 && <p className="daily-empty">该清单暂无待办或提醒</p>}
           </div>
           <div className="daily-section">
             <div className="daily-section-title">想法与笔记 <span>{dayNotes.length}</span></div>
             <div className="notebook-list">
-              {filteredNotes.map((note) => (
+              {dayNotes.map((note) => (
                 <article key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`}>
                   <button type="button" disabled={busy} onClick={() => chooseNote(note)}>
                     <strong>{note.title}</strong>
@@ -2514,7 +2494,7 @@ function NotebookPage({
                   <button type="button" className="text-button" disabled={!online || busy} onClick={() => onConvertNote(note)}>转为待办</button>
                 </article>
               ))}
-              {filteredNotes.length === 0 && <p className="notebook-empty">{dayNotes.length ? "没有匹配的笔记" : "该清单还没有笔记"}</p>}
+              {dayNotes.length === 0 && <p className="notebook-empty">该清单还没有笔记</p>}
             </div>
           </div>
         </aside>

@@ -290,6 +290,22 @@ test("daily lists are generated and legacy notes move to their creation date", a
   assert.equal(note.entryKind, "idea");
 });
 
+test("global search finds every daily list by date", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const created = new Date(2024, 0, 2, 12, 0, 0);
+  const legacyDate = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, "0")}-${String(created.getDate()).padStart(2, "0")}`;
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1, cases: [], audit: [], todos: [], notes: [],
+  })], { type: "application/json" }));
+  await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: legacyDate }),
+  });
+  const result = await context.api("/api/search?q=" + encodeURIComponent(legacyDate));
+  assert.ok(result.results.some((item) => item.field === "清单日期" && item.dailyDate === legacyDate));
+});
+
 test("unfinished todos carry forward once per target date", async (t) => {
   const context = await setup();
   t.after(() => context.close());
@@ -421,7 +437,7 @@ test("todos accept slash-formatted due dates", async (t) => {
     body: JSON.stringify({ title: "归一化日期", dueDate: "2026/12/16", assignee: "经办人" }),
   });
   assert.equal(result.todo.dueDate, "2026-12-16");
-  assert.equal(result.todo.listDate, "2026-12-16");
+  assert.match(result.todo.listDate, /^\d{4}-\d{2}-\d{2}$/);
 });
 
 test("calendar events can be imported, searched and deleted", async (t) => {

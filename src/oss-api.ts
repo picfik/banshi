@@ -731,6 +731,9 @@ function search(query: string) {
     addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件标题", value: event.title });
     addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件地点", value: event.location });
   }
+  for (const list of currentData().dailyLists) {
+    addDaily({ dailyDate: list.date, caseTitle: "每日清单", field: "清单日期", value: list.date });
+  }
   return results;
 }
 
