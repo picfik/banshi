@@ -316,7 +316,7 @@ function prepareDailyLists(store: StoredData, targetDate: string, carryOver = tr
 }
 
 async function readJson<T>(key: string): Promise<T> {
-  const result = await getOssClient().get(getObjectKey(key));
+  const result = await (await getOssClient()).get(getObjectKey(key));
   const content: unknown = result.content;
   const text = typeof content === "string"
     ? content
@@ -330,7 +330,7 @@ async function readJson<T>(key: string): Promise<T> {
 }
 
 async function writeJson(snapshot: StoredData): Promise<void> {
-  await getOssClient().put(getObjectKey("data/cases.json"), new Blob(
+  await (await getOssClient()).put(getObjectKey("data/cases.json"), new Blob(
     [JSON.stringify(snapshot, null, 2)],
     { type: "application/json; charset=utf-8" },
   ), { headers: { "Cache-Control": "no-store" } });
@@ -524,7 +524,7 @@ async function hashFileContent(content: unknown): Promise<string> {
 async function hashStoredFile(file: StoredAttachment | StoredLibraryFile): Promise<string> {
   if (file.contentHash) return file.contentHash;
   try {
-    file.contentHash = await hashFileContent((await getOssClient().get(file.objectKey)).content);
+    file.contentHash = await hashFileContent((await (await getOssClient()).get(file.objectKey)).content);
     return file.contentHash;
   } catch (reason) {
     throw new ApiError(
@@ -1157,9 +1157,9 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
           headers["Content-Disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
         }
         if (file.size >= 5 * 1024 * 1024) {
-          await getOssClient().multipartUpload(objectKey, file, { headers });
+          await (await getOssClient()).multipartUpload(objectKey, file, { headers });
         } else {
-          await getOssClient().put(objectKey, file, { headers });
+          await (await getOssClient()).put(objectKey, file, { headers });
         }
       } catch (reason) {
         throw new ApiError(`文件上传到 OSS 失败：${reason instanceof Error ? reason.message : String(reason)}`, 502, "OSS_LIBRARY_SYNC_FAILED");
@@ -1211,7 +1211,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       currentData().audit.length = auditLength;
       if (!shared) {
         try {
-          await getOssClient().delete(objectKey);
+          await (await getOssClient()).delete(objectKey);
         } catch (cleanupReason) {
           throw new ApiError(
             `文件库数据同步失败，且无法清理未登记的 OSS 文件：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`,
@@ -1271,7 +1271,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     let cleanupError: string | null = null;
     if (!stillReferenced) {
       try {
-        await getOssClient().delete(file.objectKey);
+        await (await getOssClient()).delete(file.objectKey);
       } catch (reason) {
         cleanupError = reason instanceof Error ? reason.message : String(reason);
       }
@@ -1435,7 +1435,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const cleanupErrors: string[] = [];
     for (const key of removableKeys) {
       try {
-        await getOssClient().delete(key);
+        await (await getOssClient()).delete(key);
       } catch (reason) {
         cleanupErrors.push(`${key}: ${reason instanceof Error ? reason.message : String(reason)}`);
       }
@@ -1473,7 +1473,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const cleanupErrors: string[] = [];
     for (const key of removableKeys) {
       try {
-        await getOssClient().delete(key);
+        await (await getOssClient()).delete(key);
       } catch (reason) {
         cleanupErrors.push(`${key}: ${reason instanceof Error ? reason.message : String(reason)}`);
       }
@@ -1661,7 +1661,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const contentType = shared?.contentType ?? file.type ?? "application/octet-stream";
     if (!shared) {
       try {
-        const client = getOssClient();
+        const client = await getOssClient();
         const contentType = file.type || "application/octet-stream";
         const headers: Record<string, string> = {
           "Content-Type": contentType,
@@ -1717,7 +1717,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       currentData().audit.length = auditLength;
       if (!shared) {
         try {
-          await getOssClient().delete(key);
+          await (await getOssClient()).delete(key);
         } catch (cleanupReason) {
           throw new ApiError(
             `事项附件数据同步失败，且无法清理未登记的 OSS 文件：${cleanupReason instanceof Error ? cleanupReason.message : String(cleanupReason)}`,
@@ -1767,7 +1767,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     let cleanupError: string | null = null;
     if (sameCaseReferences === 0) {
       try {
-        await getOssClient().delete(attachment.objectKey);
+        await (await getOssClient()).delete(attachment.objectKey);
       } catch (reason) {
         cleanupError = reason instanceof Error ? reason.message : String(reason);
       }

@@ -126,7 +126,7 @@ async function extractOfficeText(bytes: ArrayBuffer, filename: string): Promise<
 }
 
 export async function extractAttachmentText(attachment: Attachment): Promise<string> {
-  const object = await getOssClient().get(attachment.objectKey);
+  const object = await (await getOssClient()).get(attachment.objectKey);
   const bytes = await asArrayBuffer(object.content);
   const extension = officeExtension(attachment.filename);
   const extractedText = attachment.contentType === "text/plain"

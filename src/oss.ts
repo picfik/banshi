@@ -1,9 +1,9 @@
-import OSS from "ali-oss";
+import type OSS from "ali-oss";
 
-let client: OSS | null = null;
+let clientPromise: Promise<OSS> | null = null;
 
-export function getOssClient(): OSS {
-  if (client) return client;
+export async function getOssClient(): Promise<OSS> {
+  if (clientPromise) return clientPromise;
   const { VITE_OSS_AK, VITE_OSS_SK, VITE_OSS_BUCKET, VITE_OSS_REGION } = import.meta.env;
   const missing = [
     ["VITE_OSS_AK", VITE_OSS_AK],
@@ -14,14 +14,14 @@ export function getOssClient(): OSS {
   if (missing.length) {
     throw new Error(`OSS 配置缺失：${missing.join(", ")}`);
   }
-  client = new OSS({
+  clientPromise = import("ali-oss").then(({ default: OSSClient }) => new OSSClient({
     accessKeyId: VITE_OSS_AK,
     accessKeySecret: VITE_OSS_SK,
     bucket: VITE_OSS_BUCKET,
     region: VITE_OSS_REGION,
     secure: true,
-  });
-  return client;
+  }));
+  return clientPromise;
 }
 
 export function getObjectKey(key: string): string {
@@ -29,17 +29,17 @@ export function getObjectKey(key: string): string {
   return `${prefix}/${key.replace(/^\/+/, "")}`;
 }
 
-export function signOssObject(
+export async function signOssObject(
   key: string,
   options: { inline?: boolean; filename?: string } = {},
-): string {
+): Promise<string> {
   const response: Record<string, string> = {};
   if (options.filename) {
     response["content-disposition"] = `${options.inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(options.filename)}`;
   } else if (options.inline) {
     response["content-disposition"] = "inline";
   }
-  return getOssClient().signatureUrl(key, {
+  return (await getOssClient()).signatureUrl(key, {
     expires: 3600,
     ...(Object.keys(response).length > 0 ? { response } : {}),
   });
