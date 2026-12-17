@@ -243,9 +243,6 @@ function App() {
           ? selected.id
           : firstPending?.id ?? detail.case.steps.at(-1)?.id ?? null;
       });
-    } else {
-      setSelectedCase(null);
-      setSelectedId(null);
     }
   }, []);
 
@@ -302,7 +299,6 @@ function App() {
       })
         .then((result) => {
           setToday(result.today || current);
-          return loadWorkspace();
         })
         .catch(handleError);
     };
@@ -409,7 +405,7 @@ function App() {
           ...(activeStep.id === "process-assign" ? { handlingPath: pathDraft } : {}),
         }),
       }).then((result) => {
-        setSelectedCase(result.case);
+        if (result?.case) setSelectedCase(result.case);
         setSync(result.sync);
         setAutoSaveStatus("已实时保存");
       }).catch((reason) => {
@@ -432,7 +428,7 @@ function App() {
         `/api/cases/${selectedCase.id}/procurement-steps/${currentProcurementStep.id}`,
         { method: "PATCH", body: jsonBody({ note: procurementNoteDraft }) },
       ).then((result) => {
-        setSelectedCase(result.case);
+        if (result?.case) setSelectedCase(result.case);
         setSync(result.sync);
         setAutoSaveStatus("已实时保存");
       }).catch((reason) => {
@@ -481,7 +477,7 @@ function App() {
       const result = await api<CaseResponse>(`/api/cases/${record.id}`);
       setCaseListPage(false);
       setSelectedId(record.id);
-      setSelectedCase(result.case);
+      if (result?.case) setSelectedCase(result.case);
       setSync(result.sync);
       setSelectedStepId(result.case.steps.find((step) => step.status !== "completed")?.id ?? result.case.steps.at(-1)?.id ?? null);
     } catch (reason) {
@@ -1192,7 +1188,7 @@ function App() {
         method: "PUT",
         body: jsonBody({ analysis }),
       });
-      setSelectedCase(result.case);
+      if (result?.case) setSelectedCase(result.case);
       setCases((current) => current.map((record) => record.id === result.case.id ? result.case : record));
       setSync(result.sync);
     } catch (reason) {
