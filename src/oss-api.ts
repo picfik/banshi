@@ -206,18 +206,45 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
   }
   let changed = created;
   for (const todo of store.todos ?? []) {
-    if (todo.isCompleted || todo.listDate !== date) continue;
+    if (todo.listDate !== date) continue;
     const text = todo.sourceText ?? todo.title;
     if (!text) continue;
     const marker = `data-todo-id="${todo.id}"`;
+    const checkbox = `data-todo-check="${todo.id}"`;
+    const checkSpan = `<span class="todo-checkbox${todo.isCompleted ? " checked" : ""}" ${checkbox}></span>`;
     if (!note.content.includes(marker)) {
       const carry = todo.carriedFrom
         ? ` <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom)}）</span>`
         : "";
-      note.content = `${note.content.replace(/^<p><br><\/p>/, "")}<p><span class="todo-mark" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
+      note.content = `${note.content.replace(/^<p><br><\/p>/, "")}<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
       changed = true;
+    } else {
+      if (!note.content.includes(checkbox)) {
+        note.content = note.content.replace(`<span class="todo-mark" ${marker}>`, `${checkSpan}<span class="todo-mark" ${marker}>`);
+        changed = true;
+      }
+      const unchecked = `<span class="todo-checkbox" ${checkbox}>`;
+      const checked = `<span class="todo-checkbox checked" ${checkbox}>`;
+      if (todo.isCompleted && note.content.includes(unchecked)) {
+        note.content = note.content.replace(unchecked, checked);
+        changed = true;
+      }
+      if (!todo.isCompleted && note.content.includes(checked)) {
+        note.content = note.content.replace(checked, unchecked);
+        changed = true;
+      }
+      const activeMarker = `<span class="todo-mark" ${marker}>`;
+      const doneMarker = `<span class="todo-mark todo-done" ${marker}>`;
+      if (todo.isCompleted && note.content.includes(activeMarker)) {
+        note.content = note.content.replace(activeMarker, doneMarker);
+        changed = true;
+      }
+      if (!todo.isCompleted && note.content.includes(doneMarker)) {
+        note.content = note.content.replace(doneMarker, activeMarker);
+        changed = true;
+      }
     }
-    if (todo.sourceNoteId !== note.id || todo.sourceText !== text) {
+    if (!todo.isCompleted && (todo.sourceNoteId !== note.id || todo.sourceText !== text)) {
       todo.sourceNoteId = note.id;
       todo.sourceText = text;
       todo.updatedAt = at;

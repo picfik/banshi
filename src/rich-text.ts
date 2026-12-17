@@ -16,9 +16,10 @@ function cleanNode(node: Node, document: Document): void {
     for (const attribute of Array.from(element.attributes)) {
       const keepHref = element.tagName === "A" && attribute.name === "href" && /^(https?:|mailto:)/i.test(attribute.value);
       const keepTodoId = element.tagName === "SPAN" && attribute.name === "data-todo-id";
+      const keepTodoCheck = element.tagName === "SPAN" && attribute.name === "data-todo-check";
       const keepTodoClass = element.tagName === "SPAN" && attribute.name === "class" &&
-        /^(todo-mark|todo-done|todo-carry)( (todo-mark|todo-done|todo-carry))*$/.test(attribute.value);
-      if (!keepHref && !keepTodoId && !keepTodoClass) element.removeAttribute(attribute.name);
+        /^(todo-mark|todo-done|todo-carry|todo-checkbox|checked)( (todo-mark|todo-done|todo-carry|todo-checkbox|checked))*$/.test(attribute.value);
+      if (!keepHref && !keepTodoId && !keepTodoCheck && !keepTodoClass) element.removeAttribute(attribute.name);
     }
     if (element.tagName === "A") {
       element.setAttribute("rel", "noreferrer");

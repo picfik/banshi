@@ -1716,6 +1716,7 @@ function App() {
               onEnsureDate={ensureDailyDate}
               onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text)}
               onToggleTodo={toggleTodoCompleted}
+              onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
               onImportCalendar={importCalendarFile}
             />
           ) : libraryPage ? (
@@ -2144,6 +2145,7 @@ function DailyDocumentPage({
   onEnsureDate,
   onCreateTextTodo,
   onToggleTodo,
+  onEditTodo,
   onImportCalendar,
 }: {
   notes: Note[];
@@ -2157,6 +2159,7 @@ function DailyDocumentPage({
   onEnsureDate: (date: string) => Promise<void>;
   onCreateTextTodo: (text: string, noteId: string) => Promise<TemporaryTodo | null>;
   onToggleTodo: (todo: TemporaryTodo) => void;
+  onEditTodo: (todo: TemporaryTodo) => void;
   onImportCalendar: (file: File) => Promise<void>;
 }) {
   const todayKey = today || toDateKey();
@@ -2206,6 +2209,19 @@ function DailyDocumentPage({
           return true;
         }
       }
+      class TodoCheckBlot extends Inline {
+        static blotName = "todoCheck";
+        static tagName = "SPAN";
+        static create(id: string) {
+          const node = super.create() as HTMLElement;
+          node.setAttribute("data-todo-check", id);
+          node.classList.add("todo-checkbox");
+          return node;
+        }
+        static formats(node: HTMLElement) {
+          return node.getAttribute("data-todo-check") || true;
+        }
+      }
       try {
         if (!Quill.import("formats/todo")) Quill.register(TodoBlot);
       } catch {
@@ -2215,6 +2231,11 @@ function DailyDocumentPage({
         if (!Quill.import("formats/todoDone")) Quill.register(TodoDoneBlot);
       } catch {
         Quill.register(TodoDoneBlot);
+      }
+      try {
+        if (!Quill.import("formats/todoCheck")) Quill.register(TodoCheckBlot);
+      } catch {
+        Quill.register(TodoCheckBlot);
       }
       const quill = new Quill(editorHostRef.current, {
         theme: "snow",
@@ -2309,7 +2330,8 @@ function DailyDocumentPage({
     const quill = quillRef.current;
     const todo = await onCreateTextTodo(menu.text, documentNote.id);
     if (quill && todo) {
-      quill.formatText(menu.index, menu.length, "todo", todo.id);
+      quill.insertText(menu.index, "\u00a0", "todoCheck", todo.id);
+      quill.formatText(menu.index + 1, menu.length, "todo", todo.id);
       dirtyRef.current = true;
       setDirtyTick((value) => value + 1);
       setNotice("已加为当天待办，文字已标记");
@@ -2332,6 +2354,39 @@ function DailyDocumentPage({
     }
     onToggleTodo(menu.todo);
     setMenu(null);
+  }
+
+  function updateTodoVisual(id: string, completed: boolean) {
+    const root = quillRef.current?.root;
+    if (!root) return;
+    root.querySelector(`[data-todo-check="${id}"]`)?.classList.toggle("checked", completed);
+    root.querySelector(`[data-todo-id="${id}"]`)?.classList.toggle("todo-done", completed);
+  }
+
+  function handleEditorClick(event: ReactMouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const checkbox = target.closest("[data-todo-check]") as HTMLElement | null;
+    if (checkbox) {
+      event.preventDefault();
+      event.stopPropagation();
+      const id = checkbox.getAttribute("data-todo-check");
+      const todo = todos.find((item) => item.id === id);
+      if (!todo) return;
+      updateTodoVisual(todo.id, !todo.isCompleted);
+      onToggleTodo(todo);
+      dirtyRef.current = true;
+      setDirtyTick((value) => value + 1);
+      setNotice(todo.isCompleted ? "已恢复为未完成" : "已标记完成并保存");
+      return;
+    }
+    const marker = target.closest("[data-todo-id]") as HTMLElement | null;
+    if (marker) {
+      event.preventDefault();
+      event.stopPropagation();
+      const id = marker.getAttribute("data-todo-id");
+      const todo = todos.find((item) => item.id === id);
+      if (todo) onEditTodo(todo);
+    }
   }
 
   return (
@@ -2366,6 +2421,7 @@ function DailyDocumentPage({
         <div
           ref={editorHostRef}
           className="daily-quill-editor"
+          onClick={handleEditorClick}
           onContextMenu={openContextMenu}
         />
         {!online && <p className="hint-text">离线时无法保存文档；请恢复网络后重试。</p>}

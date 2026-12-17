@@ -323,6 +323,7 @@ test("unfinished todos from earlier documents appear in today's document", async
   const todayDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === todayKey);
   assert.ok(todayDoc);
   assert.ok(todayDoc.content.includes('data-todo-id="todo-1"'));
+  assert.ok(todayDoc.content.includes('data-todo-check="todo-1"'));
   assert.ok(todayDoc.content.includes("顺延自"));
   const todos = await context.api("/api/todos");
   const todo = todos.todos.find((item) => item.id === "todo-1");
@@ -356,6 +357,7 @@ test("each page load syncs pending todos into today's document without duplicate
   const first = await context.api("/api/notes");
   const doc = first.notes.find((note) => note.id === "doc-today");
   assert.ok(doc.content.includes('data-todo-id="todo-today"'));
+  assert.ok(doc.content.includes('data-todo-check="todo-today"'));
   assert.equal(doc.content.split('data-todo-id="todo-today"').length - 1, 1);
   assert.equal((await context.api("/api/todos")).todos[0].sourceNoteId, "doc-today");
 
