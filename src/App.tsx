@@ -379,7 +379,7 @@ function App() {
 
   useEffect(() => {
     setNoteDraft(activeStep?.note ?? "");
-  }, [activeStep?.id, activeStep?.note]);
+  }, [selectedCase?.id, activeStep?.id]);
 
   useEffect(() => {
     setPathDraft(selectedCase?.handlingPath ?? "");
@@ -387,7 +387,7 @@ function App() {
 
   useEffect(() => {
     setProcurementNoteDraft(currentProcurementStep?.note ?? "");
-  }, [currentProcurementStep?.id, currentProcurementStep?.note]);
+  }, [selectedCase?.id, currentProcurementStep?.id]);
 
   useEffect(() => {
     if (
@@ -410,7 +410,7 @@ function App() {
       }).catch((reason) => {
         setAutoSaveStatus(reason instanceof Error ? `保存失败：${reason.message}` : "保存失败，请检查网络");
       });
-    }, 700);
+    }, 1200);
 
     return () => window.clearTimeout(timer);
   }, [selectedCase, activeStep, noteDraft, pathDraft, online]);
@@ -433,7 +433,7 @@ function App() {
       }).catch((reason) => {
         setAutoSaveStatus(reason instanceof Error ? `保存失败：${reason.message}` : "保存失败，请检查网络");
       });
-    }, 700);
+    }, 1200);
 
     return () => window.clearTimeout(timer);
   }, [selectedCase, currentProcurementStep, procurementNoteDraft, online]);
@@ -2210,6 +2210,7 @@ function DailyDocumentPage({
   const quillRef = useRef<QuillInstance | null>(null);
   const dirtyRef = useRef(false);
   const lastSavedRef = useRef("");
+  const lastLoadedIdRef = useRef<string | null>(null);
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
   const markedTodos = todos.filter((todo) =>
     !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
@@ -2297,7 +2298,11 @@ function DailyDocumentPage({
   useEffect(() => {
     const quill = quillRef.current;
     if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
+    const switchedDocument = lastLoadedIdRef.current !== documentNote.id;
+    if (!switchedDocument && documentNote.content === lastSavedRef.current) return;
+    if (!switchedDocument && quill.root.contains(document.activeElement)) return;
     quill.root.innerHTML = sanitizeRichText(documentNote.content);
+    lastLoadedIdRef.current = documentNote.id;
     lastSavedRef.current = documentNote.content;
     dirtyRef.current = false;
   }, [documentNote?.id, documentNote?.content, quillReady]);
@@ -2313,13 +2318,19 @@ function DailyDocumentPage({
     lastSavedRef.current = html;
     setNotice("正在自动保存…");
     const ok = await onUpdate(documentNote, selectedDate, html, null);
-    dirtyRef.current = false;
+    const currentHtml = quillRef.current ? sanitizeRichText(quillRef.current.root.innerHTML) : html;
+    if (currentHtml !== html) {
+      dirtyRef.current = true;
+      setDirtyTick((value) => value + 1);
+    } else {
+      dirtyRef.current = false;
+    }
     setNotice(ok ? "已自动保存" : "自动保存失败");
   }, [busy, documentNote, onUpdate, selectedDate]);
 
   useEffect(() => {
     if (!quillReady || !online || busy || !dirtyRef.current) return;
-    const timer = window.setTimeout(() => void saveDocument(), 800);
+    const timer = window.setTimeout(() => void saveDocument(), 1200);
     return () => window.clearTimeout(timer);
   }, [busy, dirtyTick, online, quillReady, saveDocument]);
 
