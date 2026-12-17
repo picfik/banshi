@@ -313,6 +313,24 @@ function searchCases(data, query) {
       });
     }
   }
+  for (const [index, message] of (data.aiChat ?? []).entries()) {
+    const value = message?.content;
+    if (typeof value !== "string" || !value) continue;
+    const found = value.toLocaleLowerCase().indexOf(term);
+    if (found < 0) continue;
+    const start = Math.max(0, found - 55);
+    const end = Math.min(value.length, found + term.length + 95);
+    results.push({
+      caseId: null,
+      chatMessageIndex: index,
+      chatRole: message.role,
+      caseTitle: "AI 助手",
+      stepId: null,
+      stepTitle: null,
+      field: `聊天记录 · ${message.role === "user" ? "用户提问" : "助手回答"}`,
+      snippet: `${start > 0 ? "…" : ""}${value.slice(start, end)}${end < value.length ? "…" : ""}`,
+    });
+  }
   return results;
 }
 

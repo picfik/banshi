@@ -502,6 +502,32 @@ test("rich text notes and todos are searchable as plain text", async (t) => {
   assert.ok(todoResults.results.some((item) => item.field === "待办内容"));
 });
 
+test("global search covers all AI chat history messages", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const messages = Array.from({ length: 120 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: index === 0
+      ? "早期历史检索标记-预算核对"
+      : index === 119
+        ? "最新历史检索标记-归档确认"
+        : `普通聊天记录 ${index}`,
+  }));
+  await context.api("/api/ai/chat", {
+    method: "POST",
+    body: JSON.stringify({ messages }),
+  });
+
+  const oldResult = await context.api("/api/search?q=" + encodeURIComponent("早期历史检索标记"));
+  assert.ok(oldResult.results.some((item) =>
+    item.chatMessageIndex === 0 && item.chatRole === "user" && item.field === "聊天记录 · 用户提问",
+  ));
+  const latestResult = await context.api("/api/search?q=" + encodeURIComponent("最新历史检索标记"));
+  assert.ok(latestResult.results.some((item) =>
+    item.chatMessageIndex === 119 && item.chatRole === "assistant" && item.field === "聊天记录 · 助手回答",
+  ));
+});
+
 test("completing a repeating todo creates the next occurrence", async (t) => {
   const context = await setup();
   t.after(() => context.close());

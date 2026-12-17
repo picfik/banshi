@@ -18,6 +18,8 @@ type SearchResult = {
   noteId?: string;
   dailyDate?: string;
   fileName?: string;
+  chatMessageIndex?: number;
+  chatRole?: "user" | "assistant";
   caseTitle: string;
   stepId: string | null;
   stepTitle: string | null;
@@ -182,6 +184,7 @@ function App() {
   const [chatMessages, setChatMessages] = useState<ChatTurn[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatJumpIndex, setChatJumpIndex] = useState<number | null>(null);
   const [ocrBusy, setOcrBusy] = useState(false);
   const [selectionMenu, setSelectionMenu] = useState<{ text: string; x: number; y: number } | null>(null);
   const [hiddenAnalysisIds, setHiddenAnalysisIds] = useState<string[]>(() => {
@@ -271,6 +274,18 @@ function App() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (chatJumpIndex === null || !chatOpen) return;
+    const element = document.querySelector(`[data-chat-index="${chatJumpIndex}"]`);
+    element?.scrollIntoView({ block: "center", behavior: "smooth" });
+    element?.classList.add("chat-highlight");
+    const timer = window.setTimeout(() => {
+      element?.classList.remove("chat-highlight");
+      setChatJumpIndex(null);
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [chatJumpIndex, chatOpen, chatMessages]);
 
   useEffect(() => {
     const checkDate = () => {
@@ -1414,6 +1429,12 @@ function App() {
   }
 
   async function openSearchResult(result: SearchResult) {
+    if (result.chatMessageIndex !== undefined) {
+      setSearchOpen(false);
+      setChatOpen(true);
+      setChatJumpIndex(result.chatMessageIndex);
+      return;
+    }
     if (result.libraryFileId) {
       const file = libraryFiles.find((item) => item.id === result.libraryFileId);
       setLibraryPage(true);
@@ -1642,20 +1663,20 @@ function App() {
         <div className="global-search-wrap">
           <form className="global-search" role="search" onSubmit={(event) => void searchGlobal(event)}>
             <span aria-hidden="true">⌕</span>
-            <input aria-label="全域搜索" placeholder="搜索事项、每日清单、笔记、待办、材料和文件库…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
+            <input aria-label="全域搜索" placeholder="搜索事项、每日清单、笔记、待办、材料、文件库和 AI 聊天记录…" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(false); }} />
             <button disabled={searching || !searchQuery.trim()}>{searching ? "搜索中…" : "搜索"}</button>
           </form>
           {searchOpen && (
             <div className="search-results-panel">
               <div className="search-results-head"><strong>搜索结果</strong><span>{searchResults.length ? `显示 ${searchResults.length} 条` : "没有匹配内容"}</span><button type="button" onClick={() => setSearchOpen(false)}>关闭</button></div>
               {searchResults.map((result, index) => (
-                <button className="search-result" key={`${result.caseId ?? result.libraryFileId}-${result.stepId}-${result.field}-${index}`} onClick={() => void openSearchResult(result)}>
+                <button className="search-result" key={`${result.caseId ?? result.libraryFileId ?? result.chatMessageIndex ?? "chat"}-${result.stepId}-${result.field}-${index}`} onClick={() => void openSearchResult(result)}>
                   <strong>{result.fileName ?? result.caseTitle}</strong>
                   <span>{result.dailyDate ? `${result.dailyDate} · ` : ""}{result.libraryFileId ? `文件库 · ${result.field}` : `${result.stepTitle ? `${result.stepTitle} · ` : ""}${result.field}`}</span>
                   <small>{result.snippet}</small>
                 </button>
               ))}
-              {searchResults.length === 0 && <p className="search-empty">试试事项名称、清单日期、笔记内容、待办、办理记录、材料文本或文件库名称与说明中的关键词。</p>}
+              {searchResults.length === 0 && <p className="search-empty">试试事项名称、清单日期、笔记内容、待办、办理记录、材料文本、文件库名称与说明或 AI 聊天记录中的关键词。</p>}
             </div>
           )}
         </div>
@@ -2128,7 +2149,7 @@ function App() {
           </header>
           <div className="ai-chat-log">
             {chatMessages.length === 0 && <p className="hint-text">例如：上周记了哪些待办？还有哪些提醒没有完成？</p>}
-            {chatMessages.map((message, index) => <article key={index} className={message.role}><strong>{message.role === "user" ? "我" : "助手"}</strong><p>{message.content}</p></article>)}
+            {chatMessages.map((message, index) => <article key={index} data-chat-index={index} className={message.role}><strong>{message.role === "user" ? "我" : "助手"}</strong><p>{message.content}</p></article>)}
           </div>
           <form onSubmit={(event) => { event.preventDefault(); void sendChat(chatInput); }}>
             <input aria-label="向 AI 提问" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="询问已写内容或让助手给出操作建议…" disabled={!config?.aiEnabled || chatBusy} />

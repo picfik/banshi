@@ -297,6 +297,20 @@ test("global search finds case records and step notes", async (t) => {
   ));
 });
 
+test("global search includes AI chat history", async (t) => {
+  const context = await setup();
+  t.after(() => rm(context.directory, { recursive: true, force: true }));
+  context.dataStore.data.aiChat = [
+    { role: "user", content: "服务器历史检索标记-流程确认" },
+    { role: "assistant", content: "普通回复" },
+  ];
+  const response = await context.agent.get(`/api/search?q=${encodeURIComponent("服务器历史检索标记")}`);
+  assert.equal(response.status, 200);
+  assert.ok(response.body.results.some((item) =>
+    item.chatMessageIndex === 0 && item.chatRole === "user" && item.field === "聊天记录 · 用户提问",
+  ));
+});
+
 test("file library supports CRUD, global search and deduplication with case attachments", async (t) => {
   const context = await setup();
   t.after(() => rm(context.directory, { recursive: true, force: true }));
