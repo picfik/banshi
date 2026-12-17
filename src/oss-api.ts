@@ -197,6 +197,39 @@ function pushDailyAudit(store: StoredData, action: string, detail: Record<string
   store.audit.push({ id: crypto.randomUUID(), actor: ACTOR, action, caseId: null, detail, at: new Date().toISOString() });
 }
 
+function ensureDailyDocument(store: StoredData, date: string): { note: Note; created: boolean } {
+  const existing = store.notes.find((note) => note.isDailyDocument && note.listDate === date);
+  if (existing) return { note: existing, created: false };
+  const carried = store.todos.filter((todo) =>
+    !todo.isCompleted && todo.listDate === date && Boolean(todo.carriedFrom) && Boolean(todo.sourceText),
+  );
+  const at = new Date().toISOString();
+  const content = carried.length
+    ? carried.map((todo) =>
+        `<p><span class="todo-mark" data-todo-id="${escapeHtml(todo.id)}">${escapeHtml(todo.sourceText ?? todo.title)}</span> <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom ?? "")}）</span></p>`,
+      ).join("")
+    : "<p><br></p>";
+  const note: Note = {
+    id: crypto.randomUUID(),
+    title: date,
+    content,
+    caseId: null,
+    createdAt: at,
+    updatedAt: at,
+    listDate: date,
+    entryKind: "daily",
+    format: "html",
+    isDailyDocument: true,
+  };
+  store.notes.push(note);
+  for (const todo of carried) {
+    todo.sourceNoteId = note.id;
+    todo.sourceText ??= todo.title;
+    todo.updatedAt = at;
+  }
+  return { note, created: true };
+}
+
 function prepareDailyLists(store: StoredData, targetDate: string, carryOver = true): { changed: boolean; carried: number; list: DailyList } {
   if (!isValidDateKey(targetDate)) error(400, "INVALID_DAILY_DATE", "清单日期无效");
   if (!Array.isArray(store.dailyLists)) store.dailyLists = [];
@@ -249,6 +282,14 @@ function prepareDailyLists(store: StoredData, targetDate: string, carryOver = tr
       carried += 1;
       ensureList(targetDate);
       pushDailyAudit(store, "todo_carried_over", { todoId: todo.id, title: todo.title, from, to: targetDate });
+    }
+  }
+  const dailyDocument = ensureDailyDocument(store, targetDate);
+  if (dailyDocument.created) changed = true;
+  for (const todo of store.todos ?? []) {
+    if (todo.listDate === targetDate && todo.sourceText && !todo.sourceNoteId) {
+      todo.sourceNoteId = dailyDocument.note.id;
+      changed = true;
     }
   }
   return { changed, carried, list };
@@ -608,6 +649,16 @@ function validateModes(input: unknown): ProcurementMode[] {
   });
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character] ?? character);
+}
+
 function searchableText(value?: string): string {
   if (typeof value !== "string" || !value) return "";
   if (!value.includes("<")) return value;
@@ -917,6 +968,8 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
       listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
       repeat, location, calendarSync,
+      sourceNoteId: typeof body.sourceNoteId === "string" ? body.sourceNoteId : null,
+      sourceText: typeof body.sourceText === "string" ? body.sourceText.slice(0, 2000) : null,
     };
     const dailyListsBefore = structuredClone(currentData().dailyLists);
     prepareDailyLists(currentData(), listDate, false);

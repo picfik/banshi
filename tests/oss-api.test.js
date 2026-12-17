@@ -187,7 +187,8 @@ test("online notes support validated create, update and delete with OSS persiste
   const context = await setup();
   t.after(() => context.close());
 
-  assert.deepEqual((await context.api("/api/notes")).notes, []);
+  const initialNotes = (await context.api("/api/notes")).notes.filter((note) => !note.isDailyDocument);
+  assert.deepEqual(initialNotes, []);
   await assert.rejects(
     context.api("/api/notes", {
       method: "POST",
@@ -240,7 +241,8 @@ test("online notes support validated create, update and delete with OSS persiste
   const removed = await context.api(`/api/notes/${created.note.id}`, { method: "DELETE" });
   assert.equal(removed.sync.status, "success");
   await context.api(`/api/notes/${standalone.note.id}`, { method: "DELETE" });
-  assert.deepEqual((await context.api("/api/notes")).notes, []);
+  const remainingNotes = (await context.api("/api/notes")).notes.filter((note) => !note.isDailyDocument);
+  assert.deepEqual(remainingNotes, []);
 });
 
 test("failed note sync rolls back the in-memory note change", async (t) => {
@@ -261,8 +263,9 @@ test("failed note sync rolls back the in-memory note change", async (t) => {
   );
   context.setFailDataWrites(false);
   const notes = await context.api("/api/notes");
-  assert.equal(notes.notes[0].title, "保留在云端");
-  assert.equal(notes.notes[0].content, "内容");
+  const retained = notes.notes.find((note) => note.id === created.note.id);
+  assert.equal(retained.title, "保留在云端");
+  assert.equal(retained.content, "内容");
 });
 
 test("daily lists are generated and legacy notes move to their creation date", async (t) => {
@@ -288,6 +291,48 @@ test("daily lists are generated and legacy notes move to their creation date", a
   const note = notes.notes.find((item) => item.id === "legacy-note");
   assert.equal(note.listDate, legacyDate);
   assert.equal(note.entryKind, "idea");
+});
+
+test("unfinished document todos are carried into the next daily document", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const first = new Date(2099, 0, 2, 12, 0, 0);
+  const second = new Date(2099, 0, 3, 12, 0, 0);
+  const firstKey = dateKey(first);
+  const secondKey = dateKey(second);
+  const at = first.toISOString();
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    calendarEvents: [],
+    notes: [{
+      id: "doc-1", title: firstKey, content: "<p>完成报告</p>", caseId: null,
+      createdAt: at, updatedAt: at, listDate: firstKey, entryKind: "daily", format: "html", isDailyDocument: true,
+    }],
+    todos: [{
+      id: "todo-1", title: "完成报告", dueDate: firstKey, assignee: "经办人",
+      isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
+      listDate: firstKey, entryKind: "todo", originalDueDate: firstKey,
+      sourceNoteId: "doc-1", sourceText: "完成报告",
+    }],
+  })], { type: "application/json" }));
+
+  await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: secondKey }),
+  });
+  const notes = await context.api("/api/notes");
+  const nextDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === secondKey);
+  assert.ok(nextDoc);
+  assert.ok(nextDoc.content.includes('data-todo-id="todo-1"'));
+  assert.ok(nextDoc.content.includes("顺延自"));
+  const todos = await context.api("/api/todos");
+  const todo = todos.todos.find((item) => item.id === "todo-1");
+  assert.equal(todo.listDate, secondKey);
+  assert.equal(todo.sourceNoteId, nextDoc.id);
+  assert.ok(todo.carriedFrom);
 });
 
 test("global search finds every daily list by date", async (t) => {

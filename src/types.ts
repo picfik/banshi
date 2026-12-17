@@ -44,7 +44,7 @@ export type LibraryFile = {
   syncMessage: string;
 };
 
-export type DailyEntryKind = "idea" | "todo" | "reminder";
+export type DailyEntryKind = "idea" | "todo" | "reminder" | "daily";
 export type TodoRepeat = "none" | "daily" | "weekly" | "monthly";
 export type TodoLocation = {
   label: string;
@@ -75,8 +75,9 @@ export type Note = {
   createdAt: string;
   updatedAt: string;
   listDate?: string;
-  entryKind?: "idea" | "reminder";
+  entryKind?: "idea" | "reminder" | "daily";
   format?: "plain" | "html";
+  isDailyDocument?: boolean;
 };
 
 export type DailyList = {
@@ -167,5 +168,7 @@ export type TemporaryTodo = {
   repeat?: TodoRepeat;
   location?: TodoLocation | null;
   calendarSync?: boolean;
+  sourceNoteId?: string | null;
+  sourceText?: string | null;
 };
 

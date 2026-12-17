@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, FocusEvent, FormEvent } from "react";
+import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from "react";
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, getDefaultAiPreferences, type AiPreferences, type ChatTurn } from "./ai-presets";
 import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
-import type { Attachment, CalendarEvent, CaseRecord, DailyEntryKind, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import type { Attachment, CalendarEvent, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -1105,6 +1105,8 @@ function App() {
     title: string,
     entryKind: "todo" | "reminder",
     dueDate: string,
+    sourceNoteId: string | null = null,
+    sourceText: string | null = null,
   ): Promise<TemporaryTodo | null> {
     const normalized = normalizeDueDate(dueDate);
     const finalDueDate = /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : toDateKey();
@@ -1119,6 +1121,8 @@ function App() {
           assignee: config?.username ?? "待分配",
           entryKind,
           listDate: finalDueDate,
+          sourceNoteId,
+          sourceText,
         }),
       });
       setTodos((current) => [...current, result.todo]);
@@ -1131,24 +1135,13 @@ function App() {
     }
   }
 
-  function convertNoteToTodo(note: Note) {
-    const date = noteDateKey(note);
-    setTodoEditing({
-      id: "",
-      title: note.title,
-      dueDate: date,
-      assignee: config?.username ?? "待分配",
-      isCompleted: false,
-      completedAt: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      listDate: date,
-      entryKind: "todo",
-      repeat: "none",
-      location: null,
-      calendarSync: false,
+  async function ensureDailyDate(date: string) {
+    const result = await api<{ today: string }>("/api/daily-lists/ensure", {
+      method: "POST",
+      body: jsonBody({ date }),
     });
-    setTodoOpen(true);
+    setToday(result.today);
+    await loadWorkspace();
   }
 
   function openNotebookWindow(noteId: string | null, caseId: string) {
@@ -1169,22 +1162,6 @@ function App() {
         body: jsonBody({ title, content, caseId, format: "html" }),
       });
       setNotes((current) => [result.note, ...current.filter((item) => item.id !== note.id)]);
-      setSync(result.sync);
-      return true;
-    } catch (reason) {
-      handleError(reason);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function deleteNote(note: Note): Promise<boolean> {
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api<{ sync: SyncStatus }>(`/api/notes/${note.id}`, { method: "DELETE" });
-      setNotes((current) => current.filter((item) => item.id !== note.id));
       setSync(result.sync);
       return true;
     } catch (reason) {
@@ -1766,27 +1743,20 @@ function App() {
         <section className={notebookPage ? "main-panel notebook-main-panel" : "main-panel"}>
           {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
           {notebookPage ? (
-            <NotebookPage
-              key={`${notebookLaunch?.noteId ?? ""}:${notebookLaunch?.date ?? ""}:${notebookLaunch?.caseId ?? ""}`}
+            <DailyDocumentPage
+              key={notebookLaunch?.date ?? "today"}
               notes={notes}
               todos={todos}
               calendarEvents={calendarEvents}
-              cases={cases}
               today={today}
-              initialNoteId={notebookLaunch?.noteId ?? null}
-              initialCaseId={notebookLaunch?.caseId ?? null}
               initialDate={notebookLaunch?.date ?? null}
               busy={busy}
               online={online}
               locationAlerts={locationAlerts}
-              onCreate={createNote}
               onUpdate={updateNote}
-              onDelete={deleteNote}
-              onCreateTodo={createDailyTodo}
+              onEnsureDate={ensureDailyDate}
+              onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text)}
               onToggleTodo={toggleTodoCompleted}
-              onDeleteTodo={deleteTodo}
-              onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
-              onConvertNote={convertNoteToTodo}
               onImportCalendar={importCalendarFile}
               onToggleLocationAlerts={() => {
                 if (!locationAlerts && "Notification" in window && Notification.permission === "default") {
@@ -2204,230 +2174,227 @@ function App() {
   );
 }
 
-function NotebookPage({
+type QuillInstance = import("quill").default;
+
+type DailyMenu = {
+  x: number;
+  y: number;
+  index: number;
+  length: number;
+  text: string;
+  todoId: string | null;
+  todo: TemporaryTodo | null;
+  done: boolean;
+};
+
+function DailyDocumentPage({
   notes,
   todos,
   calendarEvents,
-  cases,
   today,
-  initialNoteId,
-  initialCaseId,
   initialDate,
   busy,
   online,
   locationAlerts,
-  onCreate,
   onUpdate,
-  onDelete,
-  onCreateTodo,
+  onEnsureDate,
+  onCreateTextTodo,
   onToggleTodo,
-  onDeleteTodo,
-  onEditTodo,
-  onConvertNote,
   onImportCalendar,
   onToggleLocationAlerts,
 }: {
   notes: Note[];
   todos: TemporaryTodo[];
   calendarEvents: CalendarEvent[];
-  cases: CaseRecord[];
   today: string;
-  initialNoteId: string | null;
-  initialCaseId: string | null;
   initialDate: string | null;
   busy: boolean;
   online: boolean;
   locationAlerts: boolean;
-  onCreate: (title: string, content: string, caseId: string | null, entryKind?: "idea" | "reminder") => Promise<Note | null>;
   onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
-  onDelete: (note: Note) => Promise<boolean>;
-  onCreateTodo: (title: string, entryKind: "todo" | "reminder", dueDate: string) => Promise<TemporaryTodo | null>;
+  onEnsureDate: (date: string) => Promise<void>;
+  onCreateTextTodo: (text: string, noteId: string) => Promise<TemporaryTodo | null>;
   onToggleTodo: (todo: TemporaryTodo) => void;
-  onDeleteTodo: (todo: TemporaryTodo) => void;
-  onEditTodo: (todo: TemporaryTodo) => void;
-  onConvertNote: (note: Note) => void;
   onImportCalendar: (file: File) => Promise<void>;
   onToggleLocationAlerts: () => void;
 }) {
-  const initialNote = initialNoteId
-    ? notes.find((note) => note.id === initialNoteId) ?? null
-    : initialCaseId ? null : notes.find((note) => noteDateKey(note) === today) ?? notes[0] ?? null;
-  const [selectedDate, setSelectedDate] = useState(() => initialDate ?? (initialNote ? noteDateKey(initialNote) : today));
-  const [selectedId, setSelectedId] = useState<string | null>(() => initialNote?.id ?? null);
-  const [titleDraft, setTitleDraft] = useState(() => initialNote?.title ?? "");
-  const [contentDraft, setContentDraft] = useState(() => initialNote?.content ?? "");
-  const [formatDraft, setFormatDraft] = useState<"plain" | "html">(() => initialNote?.format ?? "plain");
-  const [caseIdDraft, setCaseIdDraft] = useState(() => initialNote?.caseId ?? initialCaseId ?? "");
+  const [selectedDate, setSelectedDate] = useState(() => initialDate ?? today);
   const [notice, setNotice] = useState("");
-  const [saveRetry, setSaveRetry] = useState(0);
-  const [captureKind, setCaptureKind] = useState<DailyEntryKind>("idea");
-  const [captureText, setCaptureText] = useState("");
-  const editorRef = useRef<HTMLDivElement | null>(null);
-  const lastAttemptedDraft = useRef<string | null>(null);
-  const selectedNote = notes.find((note) => note.id === selectedId) ?? null;
-  const isDirty = selectedNote
-    ? titleDraft !== selectedNote.title || contentDraft !== selectedNote.content ||
-      formatDraft !== (selectedNote.format ?? "plain") || caseIdDraft !== (selectedNote.caseId ?? "")
-    : Boolean(titleDraft || contentDraft || caseIdDraft);
-  const draftSignature = JSON.stringify([selectedId, titleDraft, contentDraft, formatDraft, caseIdDraft]);
-  const caseTitles = new Map(cases.map((record) => [record.id, record.title]));
-  const dayNotes = notes.filter((note) => noteDateKey(note) === selectedDate);
-  const dayTodos = todos.filter((todo) => (todo.listDate ?? today) === selectedDate);
+  const [quillReady, setQuillReady] = useState(false);
+  const [dirtyTick, setDirtyTick] = useState(0);
+  const [menu, setMenu] = useState<DailyMenu | null>(null);
+  const editorHostRef = useRef<HTMLDivElement | null>(null);
+  const quillRef = useRef<QuillInstance | null>(null);
+  const dirtyRef = useRef(false);
+  const lastSavedRef = useRef("");
+  const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
   const dayReminders = todos.filter((todo) => todo.entryKind === "reminder" && !todo.isCompleted && todo.dueDate === selectedDate);
   const dayCalendar = calendarEvents.filter((event) => event.start.slice(0, 10) === selectedDate);
+  const markedTodos = todos.filter((todo) => !todo.isCompleted && todo.sourceNoteId === documentNote?.id);
 
   useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.innerHTML = selectedNote?.format === "html"
-      ? sanitizeRichText(selectedNote.content)
-      : plainToRichText(selectedNote?.content ?? "");
-    setContentDraft(selectedNote?.content ?? "");
-    setFormatDraft(selectedNote?.format ?? "plain");
-  }, [selectedId]);
-
-  const saveDraft = useCallback(() => {
-    if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
-    lastAttemptedDraft.current = draftSignature;
-    setNotice("正在自动保存…");
-    void (async () => {
-      const content = formatDraft === "html" && editorRef.current
-        ? sanitizeRichText(editorRef.current.innerHTML)
-        : contentDraft;
-      if (selectedNote) {
-        setNotice(await onUpdate(selectedNote, titleDraft.trim(), content, caseIdDraft || null)
-          ? "已自动保存"
-          : "自动保存失败，可点击重试");
-        return;
+    let disposed = false;
+    void Promise.all([import("quill"), import("quill/dist/quill.snow.css")]).then(([module]) => {
+      if (disposed || !editorHostRef.current) return;
+      const Quill = module.default;
+      const Inline = Quill.import("blots/inline") as any;
+      class TodoBlot extends Inline {
+        static blotName = "todo";
+        static tagName = "SPAN";
+        static create(id: string) {
+          const node = super.create() as HTMLElement;
+          node.setAttribute("data-todo-id", id);
+          node.classList.add("todo-mark");
+          return node;
+        }
+        static formats(node: HTMLElement) {
+          return node.getAttribute("data-todo-id") || true;
+        }
       }
-      const note = await onCreate(titleDraft.trim(), content, caseIdDraft || null);
-      if (!note) {
-        setNotice("自动保存失败，可点击重试");
-        return;
+      class TodoDoneBlot extends Inline {
+        static blotName = "todoDone";
+        static tagName = "SPAN";
+        static create() {
+          const node = super.create() as HTMLElement;
+          node.classList.add("todo-done");
+          return node;
+        }
+        static formats() {
+          return true;
+        }
       }
-      setSelectedDate(today);
-      setSelectedId(note.id);
-      setTitleDraft(note.title);
-      setContentDraft(note.content);
-      setFormatDraft(note.format ?? "html");
-      setCaseIdDraft(note.caseId ?? "");
-      setNotice("已自动保存");
-    })();
-  }, [busy, caseIdDraft, contentDraft, draftSignature, formatDraft, isDirty, onCreate, onUpdate, online, selectedNote, titleDraft, today]);
+      try {
+        if (!Quill.import("formats/todo")) Quill.register(TodoBlot);
+      } catch {
+        Quill.register(TodoBlot);
+      }
+      try {
+        if (!Quill.import("formats/todoDone")) Quill.register(TodoDoneBlot);
+      } catch {
+        Quill.register(TodoDoneBlot);
+      }
+      const quill = new Quill(editorHostRef.current, {
+        theme: "snow",
+        modules: { toolbar: "#daily-quill-toolbar" },
+        placeholder: "在这里写下今天的想法、安排和待办；选中文字右键可加为待办。",
+      });
+      quill.on("text-change", () => {
+        dirtyRef.current = true;
+        setDirtyTick((value) => value + 1);
+        setNotice("");
+      });
+      quillRef.current = quill;
+      setQuillReady(true);
+    }).catch((reason) => {
+      setNotice(reason instanceof Error ? reason.message : "富文本编辑器加载失败");
+    });
+    return () => {
+      disposed = true;
+      quillRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
-    if (!online || busy || !titleDraft.trim() || !isDirty || lastAttemptedDraft.current === draftSignature) return;
-    const timer = window.setTimeout(saveDraft, 700);
-    return () => window.clearTimeout(timer);
-  }, [busy, draftSignature, isDirty, online, saveDraft, saveRetry, titleDraft]);
+    const quill = quillRef.current;
+    if (!quill || !quillReady || !documentNote) return;
+    quill.root.innerHTML = sanitizeRichText(documentNote.content);
+    lastSavedRef.current = documentNote.content;
+    dirtyRef.current = false;
+  }, [documentNote?.id, documentNote?.content, quillReady]);
 
-  function syncEditor() {
-    if (!editorRef.current) return;
-    setFormatDraft("html");
-    setContentDraft(sanitizeRichText(editorRef.current.innerHTML));
-    setNotice("");
-  }
-
-  function formatEditor(command: string) {
-    editorRef.current?.focus();
-    document.execCommand(command);
-    syncEditor();
-  }
-
-  function saveOnEditorExit(event: FocusEvent<HTMLInputElement | HTMLSelectElement>) {
-    const editor = event.currentTarget.closest(".notebook-editor");
-    if (event.relatedTarget instanceof Node && editor?.contains(event.relatedTarget)) return;
-    if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".notebook-heading")) return;
-    if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".daily-toolbar")) return;
-    saveDraft();
-  }
-
-  function chooseNote(note: Note) {
-    if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并切换吗？")) return;
-    setSelectedId(note.id);
-    setTitleDraft(note.title);
-    setContentDraft(note.content);
-    setFormatDraft(note.format ?? "plain");
-    setCaseIdDraft(note.caseId ?? "");
-    setNotice("");
-  }
-
-  function selectDate(date: string) {
-    if (date === selectedDate) return;
-    if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并切换日期吗？")) return;
-    const next = notes.find((note) => noteDateKey(note) === date) ?? null;
-    setSelectedDate(date);
-    setSelectedId(next?.id ?? null);
-    setTitleDraft(next?.title ?? "");
-    setContentDraft(next?.content ?? "");
-    setFormatDraft(next?.format ?? "plain");
-    setCaseIdDraft(next?.caseId ?? "");
-    setNotice("");
-  }
-
-  function startNote() {
-    if (isDirty && !window.confirm("当前笔记有未保存的修改，确定放弃并新建吗？")) return;
-    setSelectedDate(today);
-    setSelectedId(null);
-    setTitleDraft("");
-    setContentDraft("");
-    setFormatDraft("html");
-    if (editorRef.current) editorRef.current.innerHTML = "";
-    setCaseIdDraft(initialCaseId ?? "");
-    setNotice("");
-  }
-
-  async function addToToday(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = captureText.trim();
-    if (!text || busy || !online) return;
-    if (captureKind === "idea") {
-      const title = text.split("\n")[0].slice(0, 120) || "每日想法";
-      const note = await onCreate(title, plainToRichText(text), initialCaseId ?? "", "idea");
-      if (!note) {
-        setNotice("加入今天清单失败，请重试");
-        return;
-      }
-      setSelectedDate(today);
-      setSelectedId(note.id);
-      setTitleDraft(note.title);
-      setContentDraft(note.content);
-      setFormatDraft(note.format ?? "html");
-      setCaseIdDraft(note.caseId ?? "");
-    } else {
-      const todo = await onCreateTodo(text, captureKind, today);
-      if (!todo) {
-        setNotice("加入今天清单失败，请重试");
-        return;
-      }
-      setSelectedDate(today);
+  const saveDocument = useCallback(async () => {
+    const quill = quillRef.current;
+    if (!quill || !documentNote || !dirtyRef.current || busy) return;
+    const html = sanitizeRichText(quill.root.innerHTML);
+    if (html === lastSavedRef.current) {
+      dirtyRef.current = false;
+      return;
     }
-    setCaptureText("");
-    setNotice("已加入今天清单");
+    lastSavedRef.current = html;
+    setNotice("正在自动保存…");
+    const ok = await onUpdate(documentNote, selectedDate, html, null);
+    dirtyRef.current = false;
+    setNotice(ok ? "已自动保存" : "自动保存失败");
+  }, [busy, documentNote, onUpdate, selectedDate]);
+
+  useEffect(() => {
+    if (!quillReady || !online || busy || !dirtyRef.current) return;
+    const timer = window.setTimeout(() => void saveDocument(), 800);
+    return () => window.clearTimeout(timer);
+  }, [busy, dirtyTick, online, quillReady, saveDocument]);
+
+  async function selectDate(date: string) {
+    if (!date || date === selectedDate) return;
+    if (dirtyRef.current && !window.confirm("当前文档有未保存的修改，确定切换日期吗？")) return;
+    setMenu(null);
+    setNotice("正在生成当日文档…");
+    try {
+      await onEnsureDate(date);
+      setSelectedDate(date);
+      setNotice("");
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "日期切换失败");
+    }
   }
 
-  function retrySave() {
-    lastAttemptedDraft.current = null;
-    setNotice("");
-    setSaveRetry((current) => current + 1);
+  function openContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+    const quill = quillRef.current;
+    if (!quill || busy || !online) return;
+    const range = quill.getSelection();
+    if (!range || range.length === 0) return;
+    event.preventDefault();
+    const format = quill.getFormat(range);
+    const todoId = typeof format.todo === "string" ? format.todo : null;
+    const todo = todos.find((item) => item.id === todoId) ?? null;
+    setMenu({
+      x: Math.min(event.clientX, window.innerWidth - 190),
+      y: Math.min(event.clientY, window.innerHeight - 110),
+      index: range.index,
+      length: range.length,
+      text: quill.getText(range.index, range.length).trim(),
+      todoId,
+      todo,
+      done: Boolean(format.todoDone),
+    });
   }
 
-  async function removeNote() {
-    if (!selectedNote || !window.confirm("确定删除这条笔记吗？此操作无法撤销。")) return;
-    if (!await onDelete(selectedNote)) return;
-    const nextNote = dayNotes.find((note) => note.id !== selectedNote.id) ?? null;
-    setSelectedId(nextNote?.id ?? null);
-    setTitleDraft(nextNote?.title ?? "");
-    setContentDraft(nextNote?.content ?? "");
-    setFormatDraft(nextNote?.format ?? "plain");
-    setCaseIdDraft(nextNote?.caseId ?? "");
-    setNotice("笔记已删除");
+  async function addAsTodo() {
+    if (!menu || !documentNote || !menu.text) {
+      setMenu(null);
+      return;
+    }
+    const quill = quillRef.current;
+    const todo = await onCreateTextTodo(menu.text, documentNote.id);
+    if (quill && todo) {
+      quill.formatText(menu.index, menu.length, "todo", todo.id);
+      dirtyRef.current = true;
+      setDirtyTick((value) => value + 1);
+      setNotice("已加为当天待办，文字已标记");
+    } else {
+      setNotice("加为待办失败");
+    }
+    setMenu(null);
+  }
+
+  function toggleMarkedTodo() {
+    if (!menu?.todo) {
+      setMenu(null);
+      return;
+    }
+    const quill = quillRef.current;
+    if (quill) {
+      quill.formatText(menu.index, menu.length, "todoDone", !menu.done);
+      dirtyRef.current = true;
+      setDirtyTick((value) => value + 1);
+    }
+    onToggleTodo(menu.todo);
+    setMenu(null);
   }
 
   return (
-    <div className="notebook-page">
+    <div className="notebook-page" onClick={() => setMenu(null)}>
       <header className="notebook-heading">
-        <div><p className="eyebrow">每日清单 · 富文本 · 跨设备同步</p><h1>每日清单</h1><p>每天自动生成日期清单；想法、待办和提醒都记入当天，未完成待办次日自动顺延，并可从搜索、日历和 AI 助手回溯。</p></div>
+        <div><p className="eyebrow">每日文档 · 自动创建 · 跨设备同步</p><h1>每日清单</h1><p>每天一份文档，笔记和待办都在正文里编辑；选中文字右键即可加为当天待办。</p></div>
         <div className="daily-heading-actions">
           <label className="secondary file-action">导入日历<input type="file" accept=".ics,text/calendar" disabled={!online || busy} onChange={(event) => {
             const file = event.target.files?.[0];
@@ -2435,106 +2402,39 @@ function NotebookPage({
             event.target.value = "";
           }} /></label>
           <button type="button" className={locationAlerts ? "primary" : "secondary"} onClick={onToggleLocationAlerts}>{locationAlerts ? "位置提醒已开启" : "开启位置提醒"}</button>
-          <button type="button" className="secondary" disabled={selectedDate === today} onClick={() => selectDate(today)}>回到今天</button>
-          <button type="button" className="primary" disabled={!online || busy} onClick={startNote}>＋ 新建笔记</button>
         </div>
       </header>
       <div className="daily-toolbar">
-        <label htmlFor="daily-date">清单日期</label>
-        <input id="daily-date" type="date" value={selectedDate} disabled={busy} onChange={(event) => selectDate(event.target.value)} />
-        <button type="button" className="secondary" disabled={selectedDate === today || busy} onClick={() => selectDate(today)}>今天</button>
-        <span>今天是 {today}</span>
+        <label htmlFor="daily-date">文档日期</label>
+        <input id="daily-date" type="date" value={selectedDate} disabled={busy} onChange={(event) => void selectDate(event.target.value)} />
+        <button type="button" className="secondary" disabled={selectedDate === today || busy} onClick={() => void selectDate(today)}>今天</button>
+        <span>未完成待办 {markedTodos.length} 项 · 今天是 {today}</span>
       </div>
-      {selectedDate === today ? (
-        <form className="daily-capture" onSubmit={(event) => void addToToday(event)}>
-          <select aria-label="内容类型" value={captureKind} disabled={!online || busy} onChange={(event) => setCaptureKind(event.target.value as DailyEntryKind)}>
-            <option value="idea">想法</option>
-            <option value="todo">待办</option>
-            <option value="reminder">提醒</option>
-          </select>
-          <input aria-label="快速记录" maxLength={2000} value={captureText} disabled={!online || busy} onChange={(event) => setCaptureText(event.target.value)} placeholder="写下想法、待办或提醒，自动存入今天的清单…" />
-          <button className="primary" disabled={!online || busy || !captureText.trim()}>加入今天清单</button>
-        </form>
-      ) : (
-        <p className="daily-history-notice">正在查看历史清单。新内容会写入今天（{today}）。<button type="button" className="text-button" onClick={() => selectDate(today)}>回到今天记录</button></p>
-      )}
-      <div className="notebook-layout">
-        <aside className="notebook-list-panel">
-          <div className="daily-section">
-            <div className="daily-section-title">待办与提醒 <span>{dayTodos.length}</span></div>
-            {dayTodos.map((todo) => (
-              <article key={todo.id} className={`daily-todo-item ${todo.isCompleted ? "completed" : ""}`}>
-                <div className="daily-todo-main">
-                  <strong>{todo.title}</strong>
-                  <span>{todo.entryKind === "reminder" ? "提醒" : "待办"} · 截止 {todo.dueDate} · 经办人 {todo.assignee}</span>
-                  {(todo.repeat && todo.repeat !== "none") && <small className="daily-carry-badge">重复：{todo.repeat === "daily" ? "每天" : todo.repeat === "weekly" ? "每周" : "每月"}</small>}
-                  {todo.location?.label && <small className="daily-carry-badge">到达 {todo.location.label} 时提醒</small>}
-                  {todo.calendarSync && <small className="daily-carry-badge">已同步日历</small>}
-                  {todo.carriedFrom && <small className="daily-carry-badge">由 {todo.carriedFrom} 顺延{todo.originalDueDate && todo.originalDueDate !== todo.dueDate ? ` · 原定 ${todo.originalDueDate}` : ""}</small>}
-                </div>
-                <div className="daily-todo-actions">
-                  <button type="button" className="text-button" onClick={() => onToggleTodo(todo)}>{todo.isCompleted ? "恢复" : "完成"}</button>
-                  <button type="button" className="text-button" onClick={() => onEditTodo(todo)}>修改</button>
-                  <button type="button" className="text-button danger-text" onClick={() => onDeleteTodo(todo)}>删除</button>
-                </div>
-              </article>
-            ))}
-            {dayTodos.length === 0 && <p className="daily-empty">该清单暂无待办或提醒</p>}
-          </div>
-          <div className="daily-section">
-            <div className="daily-section-title">想法与笔记 <span>{dayNotes.length}</span></div>
-            <div className="notebook-list">
-              {dayNotes.map((note) => (
-                <article key={note.id} className={`notebook-list-item ${note.id === selectedId ? "selected" : ""}`}>
-                  <button type="button" disabled={busy} onClick={() => chooseNote(note)}>
-                    <strong>{note.title}</strong>
-                    <span>{richTextToPlain(note.content).slice(0, 70) || "暂无内容"}</span>
-                    <small>{caseTitles.get(note.caseId ?? "") ? `事项：${caseTitles.get(note.caseId ?? "")} · ` : ""}{formatTime(note.updatedAt)}</small>
-                  </button>
-                  <button type="button" className="text-button" disabled={!online || busy} onClick={() => onConvertNote(note)}>转为待办</button>
-                </article>
-              ))}
-              {dayNotes.length === 0 && <p className="notebook-empty">该清单还没有笔记</p>}
-            </div>
-          </div>
-        </aside>
-        <div className="notebook-editor">
-          <label className="field-label" htmlFor="note-title">标题</label>
-          <input id="note-title" maxLength={120} value={titleDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setTitleDraft(event.target.value); setNotice(""); }} placeholder="给这篇笔记起个标题" />
-          <label className="field-label" htmlFor="note-case">关联事项 <span>可选</span></label>
-          <select id="note-case" value={caseIdDraft} disabled={!online || busy} onBlur={saveOnEditorExit} onChange={(event) => { setCaseIdDraft(event.target.value); setNotice(""); }}>
-            <option value="">不关联事项</option>
-            {cases.map((record) => <option key={record.id} value={record.id}>{record.title}</option>)}
-          </select>
-          <label className="field-label" htmlFor="note-content">富文本内容</label>
-          <div className="rich-toolbar" role="toolbar" aria-label="文本格式">
-            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("bold")}><strong>B</strong></button>
-            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("italic")}><em>I</em></button>
-            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("underline")}><u>U</u></button>
-            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("insertUnorderedList")}>列表</button>
-            <button type="button" disabled={!online || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => formatEditor("insertOrderedList")}>编号</button>
-          </div>
-          <div
-            id="note-content"
-            ref={editorRef}
-            className="rich-editor"
-            contentEditable={online && !busy}
-            suppressContentEditableWarning
-            role="textbox"
-            aria-multiline="true"
-            onInput={syncEditor}
-          />
-          <div className="notebook-editor-foot">
-            <span>{selectedNote ? `${selectedDate} · 上次更新：${formatTime(selectedNote.updatedAt)}` : `新笔记 · 将存入 ${today}`} · {richTextToPlain(contentDraft).length}/20000</span>
-            <div>
-              {notice && <span role="status">{notice}</span>}
-              {notice.includes("失败") && <button type="button" className="text-button" disabled={!online || busy} onClick={retrySave}>重试</button>}
-              {selectedNote && <button type="button" className="danger-button" disabled={!online || busy} onClick={() => void removeNote()}>删除</button>}
-            </div>
-          </div>
-          {!online && <p className="hint-text">离线时无法保存笔记；请恢复网络后重试。</p>}
+      <div className="document-status" role="status">{notice || `文档日期：${selectedDate}`}</div>
+      <section className="daily-document-panel">
+        <div id="daily-quill-toolbar" className="daily-quill-toolbar">
+          <button className="ql-bold" type="button" title="加粗" />
+          <button className="ql-italic" type="button" title="斜体" />
+          <button className="ql-underline" type="button" title="下划线" />
+          <button className="ql-list" value="ordered" type="button" title="编号列表" />
+          <button className="ql-list" value="bullet" type="button" title="项目符号" />
+          <button className="ql-blockquote" type="button" title="引用" />
+          <span className="daily-quill-hint">选中文字后右键：加为临时待办 / 标记完成</span>
         </div>
-      </div>
+        <div
+          ref={editorHostRef}
+          className="daily-quill-editor"
+          onContextMenu={openContextMenu}
+        />
+        {!online && <p className="hint-text">离线时无法保存文档；请恢复网络后重试。</p>}
+      </section>
+      {menu && (
+        <div className="daily-context-menu" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+          {menu.todoId
+            ? <button type="button" onClick={toggleMarkedTodo}>{menu.done ? "恢复为未完成" : "标记待办完成"}</button>
+            : <button type="button" disabled={!menu.text} onClick={() => void addAsTodo()}>加为临时待办</button>}
+        </div>
+      )}
       <section className="daily-calendar">
         <div className="daily-section-title">当天日历 <span>{dayReminders.length + dayCalendar.length}</span></div>
         {dayReminders.length === 0 && dayCalendar.length === 0
@@ -2544,7 +2444,7 @@ function NotebookPage({
               {dayCalendar.map((event) => <article key={event.id} className="daily-calendar-event"><strong>{event.title}</strong><span>{event.allDay ? "全天" : event.start.slice(11, 16)} · {event.location || event.source}</span></article>)}
             </div>}
       </section>
-      <p className="notebook-storage-note">清单与事项数据保存在同一 OSS 数据对象中。此应用不提供独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
+      <p className="notebook-storage-note">每日文档与待办数据保存在同一 OSS 数据对象中。此应用不提供独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
     </div>
   );
 }
