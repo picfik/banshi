@@ -483,10 +483,13 @@ test("global search finds every daily list by date", async (t) => {
   context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
     version: 1, cases: [], audit: [], todos: [], notes: [],
   })], { type: "application/json" }));
-  await context.api("/api/daily-lists/ensure", {
+  const ensured = await context.api("/api/daily-lists/ensure", {
     method: "POST",
     body: JSON.stringify({ date: legacyDate }),
   });
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  assert.equal(ensured.today, todayKey);
   const result = await context.api("/api/search?q=" + encodeURIComponent(legacyDate));
   assert.ok(result.results.some((item) => item.field === "清单日期" && item.dailyDate === legacyDate));
 });

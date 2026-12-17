@@ -953,6 +953,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       date: requested,
       list: prepared.list,
       lists: sortedDailyLists(),
+      today: localDateKey(),
       carried: prepared.carried,
       sync: prepared.changed ? await save() : getSync(),
     };

@@ -141,6 +141,7 @@ function App() {
   const [error, setError] = useState("");
   const [cases, setCases] = useState<CaseRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
   const [selectedCase, setSelectedCase] = useState<CaseRecord | null>(null);
   const [sync, setSync] = useState<SyncStatus>({ status: "not_configured", message: "等待加载", updatedAt: null });
   const [config, setConfig] = useState<ConfigResponse | null>(null);
@@ -222,6 +223,10 @@ function App() {
     setError(reason instanceof Error ? reason.message : "操作失败，请重试");
   }, []);
 
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
   const refreshCases = useCallback(async (caseId: string | null) => {
     const result = await api<CasesResponse>("/api/cases");
     setCases(result.cases);
@@ -251,7 +256,7 @@ function App() {
         method: "POST",
         body: jsonBody({}),
       });
-      setToday(ensured.today);
+      setToday(ensured.today || toDateKey());
       const cfg = await api<ConfigResponse>("/api/config");
       setConfig(cfg);
       const todoResult = await api<{ todos: TemporaryTodo[] }>("/api/todos");
@@ -262,7 +267,7 @@ function App() {
       setNotes(noteResult.notes);
       const chatResult = await api<{ messages: ChatTurn[] }>("/api/ai/chat");
       setChatMessages(chatResult.messages);
-      await refreshCases(null);
+      await refreshCases(selectedIdRef.current);
       setError("");
     } catch (reason) {
       handleError(reason);
@@ -296,7 +301,7 @@ function App() {
         body: jsonBody({ date: current }),
       })
         .then((result) => {
-          setToday(result.today);
+          setToday(result.today || current);
           return loadWorkspace();
         })
         .catch(handleError);
@@ -1070,7 +1075,7 @@ function App() {
       method: "POST",
       body: jsonBody({ date }),
     });
-    setToday(result.today);
+    setToday(result.today || toDateKey());
     await loadWorkspace();
   }
 
