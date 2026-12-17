@@ -46,16 +46,6 @@ export type LibraryFile = {
 
 export type DailyEntryKind = "idea" | "todo" | "reminder" | "daily";
 export type TodoRepeat = "none" | "daily" | "weekly" | "monthly";
-export type CalendarEvent = {
-  id: string;
-  title: string;
-  start: string;
-  end: string;
-  location: string;
-  source: string;
-  allDay: boolean;
-};
-
 export type AiChatMessage = {
   role: "user" | "assistant";
   content: string;
@@ -160,7 +150,6 @@ export type TemporaryTodo = {
   originalDueDate?: string;
   carriedFrom?: string | null;
   repeat?: TodoRepeat;
-  calendarSync?: boolean;
   sourceNoteId?: string | null;
   sourceText?: string | null;
 };

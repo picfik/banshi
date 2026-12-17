@@ -628,9 +628,8 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .daily-quill-editor { min-height: 520px; font: inherit; font-size: 15px; line-height: 1.8; }
 .daily-quill-editor .ql-container { border: 0; font: inherit; }
 .daily-quill-editor .ql-editor { min-height: 520px; padding: 20px 22px; font: inherit; line-height: 1.8; }
-.daily-quill-editor .todo-checkbox { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 1px solid #5c8066; border-radius: 3px; background: #fff; vertical-align: -2px; cursor: pointer; }
-.daily-quill-editor .todo-checkbox.checked { position: relative; border-color: #2f6b45; background: #2f6b45; }
-.daily-quill-editor .todo-checkbox.checked::after { content: "✓"; position: absolute; left: 1px; top: -3px; color: #fff; font-size: 12px; line-height: 14px; }
+.daily-quill-editor .todo-checkbox { display: inline-block; min-width: 16px; margin-right: 6px; border: 1px solid #5c8066; border-radius: 3px; background: #fff; color: #365e43; line-height: 1.2; text-align: center; cursor: pointer; }
+.daily-quill-editor .todo-checkbox.checked { border-color: #2f6b45; background: #e7f4ec; color: #2f6b45; }
 .daily-quill-editor .todo-mark { padding: 1px 3px; border-bottom: 2px solid #d9a441; border-radius: 3px; background: #fff4d8; cursor: pointer; }
 .daily-quill-editor .todo-done { color: #87938c; text-decoration: line-through; opacity: .7; }
 .daily-quill-editor .todo-carry { color: #8a6b2f; font-size: 12px; }

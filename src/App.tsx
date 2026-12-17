@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from "reac
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, getDefaultAiPreferences, type AiPreferences, type ChatTurn } from "./ai-presets";
 import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
-import type { Attachment, CalendarEvent, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
+import type { Attachment, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
   MAX_ATTACHMENT_SIZE_BYTES,
@@ -132,48 +132,6 @@ function normalizeDueDate(value: unknown): string {
   return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
 }
 
-function parseIcs(text: string, source: string): CalendarEvent[] {
-  const events: CalendarEvent[] = [];
-  let current: Partial<CalendarEvent> | null = null;
-  const normalize = (value: string) => {
-    const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/.exec(value);
-    if (match) return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
-    const day = /^(\d{4})(\d{2})(\d{2})$/.exec(value);
-    return day ? `${day[1]}-${day[2]}-${day[3]}` : value;
-  };
-  for (const rawLine of text.replace(/\r\n/g, "\n").split("\n")) {
-    const line = rawLine.replace(/^ +/, "");
-    if (line === "BEGIN:VEVENT") {
-      current = { id: crypto.randomUUID(), source, allDay: false };
-    } else if (line === "END:VEVENT" && current) {
-      if (typeof current.title === "string" && typeof current.start === "string") {
-        events.push({
-          id: current.id ?? crypto.randomUUID(),
-          title: current.title,
-          start: current.start,
-          end: current.end ?? current.start,
-          location: current.location ?? "",
-          source,
-          allDay: Boolean(current.allDay),
-        });
-      }
-      current = null;
-    } else if (current && line.includes(":")) {
-      const separator = line.indexOf(":");
-      const key = line.slice(0, separator).split(";")[0].toUpperCase();
-      const value = line.slice(separator + 1).replace(/\\,/g, ",").replace(/\\n/g, "\n");
-      if (key === "SUMMARY") current.title = value;
-      if (key === "LOCATION") current.location = value;
-      if (key === "DTSTART") {
-        current.start = normalize(value);
-        current.allDay = value.length === 8;
-      }
-      if (key === "DTEND") current.end = normalize(value);
-    }
-  }
-  return events;
-}
-
 function App() {
   const [notebookLaunch, setNotebookLaunch] = useState(getNotebookLaunch);
   const [loading, setLoading] = useState(true);
@@ -220,7 +178,6 @@ function App() {
   const [todoEditing, setTodoEditing] = useState<TemporaryTodo | null>(null);
   const [todoReminderOpen, setTodoReminderOpen] = useState(false);
   const [todoFilter, setTodoFilter] = useState<"pending" | "completed">("pending");
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatTurn[]>([]);
   const [chatInput, setChatInput] = useState("");
@@ -300,8 +257,6 @@ function App() {
       setLibraryFiles(libraryResult.files);
       const noteResult = await api<{ notes: Note[] }>("/api/notes");
       setNotes(noteResult.notes);
-      const calendarResult = await api<{ events: CalendarEvent[] }>("/api/calendar/events");
-      setCalendarEvents(calendarResult.events);
       const chatResult = await api<{ messages: ChatTurn[] }>("/api/ai/chat");
       setChatMessages(chatResult.messages);
       await refreshCases(null);
@@ -1008,7 +963,6 @@ function App() {
       assignee: form.get("assignee"),
       isCompleted: todoEditing?.isCompleted ?? false,
       repeat: form.get("repeat") || "none",
-      calendarSync: form.get("calendarSync") === "on",
     };
     setBusy(true);
     setError("");
@@ -1145,7 +1099,6 @@ function App() {
           assignee: todo.assignee,
           isCompleted: !todo.isCompleted,
           repeat: todo.repeat ?? "none",
-          calendarSync: Boolean(todo.calendarSync),
         }),
       });
       setTodos((current) => [
@@ -1279,8 +1232,7 @@ function App() {
     const todoLines = todos.slice(0, 80).map((todo) =>
       `- ${todo.isCompleted ? "已完成" : "未完成"} ${todo.entryKind === "reminder" ? "提醒" : "待办"} ${todo.title}（截止 ${todo.dueDate}，经办 ${todo.assignee}）`);
     const caseLines = cases.slice(0, 40).map((record) => `- 事项 ${record.title}：${record.description.slice(0, 240)}`);
-    const calendarLines = calendarEvents.slice(0, 40).map((event) => `- 日历 ${event.start} ${event.title}${event.location ? ` @${event.location}` : ""}`);
-    return [...noteLines, ...todoLines, ...caseLines, ...calendarLines].join("\n");
+    return [...noteLines, ...todoLines, ...caseLines].join("\n");
   }
 
   async function sendChat(question: string) {
@@ -1345,18 +1297,6 @@ function App() {
     } finally {
       setChatBusy(false);
     }
-  }
-
-  async function importCalendarFile(file: File) {
-    const text = await file.text();
-    const events = parseIcs(text, file.name);
-    if (!events.length) throw new Error("未在文件中找到日历事件");
-    const result = await api<{ events: CalendarEvent[]; sync: SyncStatus }>("/api/calendar/events", {
-      method: "POST",
-      body: jsonBody({ events, replace: true }),
-    });
-    setCalendarEvents(result.events);
-    setSync(result.sync);
   }
 
   async function recognizeImage(file: File): Promise<string> {
@@ -1707,7 +1647,6 @@ function App() {
               key={notebookLaunch?.date ?? "today"}
               notes={notes}
               todos={todos}
-              calendarEvents={calendarEvents}
               today={today}
               initialDate={notebookLaunch?.date ?? null}
               busy={busy}
@@ -1717,7 +1656,6 @@ function App() {
               onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text)}
               onToggleTodo={toggleTodoCompleted}
               onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
-              onImportCalendar={importCalendarFile}
             />
           ) : libraryPage ? (
             <FileLibraryPage
@@ -2029,7 +1967,6 @@ function App() {
                   <option value="monthly">每月</option>
                 </select>
               </label>
-              <label className="todo-check"><input name="calendarSync" type="checkbox" defaultChecked={Boolean(todoEditing?.calendarSync)} /> 同步到日历汇总</label>
             </div>
             <div className="modal-actions">
               <button type="button" className="secondary" onClick={() => { setTodoEditing(null); }}>清空</button>
@@ -2136,7 +2073,6 @@ type DailyMenu = {
 function DailyDocumentPage({
   notes,
   todos,
-  calendarEvents,
   today,
   initialDate,
   busy,
@@ -2146,11 +2082,9 @@ function DailyDocumentPage({
   onCreateTextTodo,
   onToggleTodo,
   onEditTodo,
-  onImportCalendar,
 }: {
   notes: Note[];
   todos: TemporaryTodo[];
-  calendarEvents: CalendarEvent[];
   today: string;
   initialDate: string | null;
   busy: boolean;
@@ -2160,7 +2094,6 @@ function DailyDocumentPage({
   onCreateTextTodo: (text: string, noteId: string) => Promise<TemporaryTodo | null>;
   onToggleTodo: (todo: TemporaryTodo) => void;
   onEditTodo: (todo: TemporaryTodo) => void;
-  onImportCalendar: (file: File) => Promise<void>;
 }) {
   const todayKey = today || toDateKey();
   const [selectedDate, setSelectedDate] = useState(() => initialDate ?? (today || toDateKey()));
@@ -2173,8 +2106,6 @@ function DailyDocumentPage({
   const dirtyRef = useRef(false);
   const lastSavedRef = useRef("");
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
-  const dayReminders = todos.filter((todo) => todo.entryKind === "reminder" && !todo.isCompleted && todo.dueDate === selectedDate);
-  const dayCalendar = calendarEvents.filter((event) => event.start.slice(0, 10) === selectedDate);
   const markedTodos = todos.filter((todo) =>
     !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
 
@@ -2330,7 +2261,7 @@ function DailyDocumentPage({
     const quill = quillRef.current;
     const todo = await onCreateTextTodo(menu.text, documentNote.id);
     if (quill && todo) {
-      quill.insertText(menu.index, "\u00a0", "todoCheck", todo.id);
+      quill.insertText(menu.index, "☐", "todoCheck", todo.id);
       quill.formatText(menu.index + 1, menu.length, "todo", todo.id);
       dirtyRef.current = true;
       setDirtyTick((value) => value + 1);
@@ -2359,7 +2290,11 @@ function DailyDocumentPage({
   function updateTodoVisual(id: string, completed: boolean) {
     const root = quillRef.current?.root;
     if (!root) return;
-    root.querySelector(`[data-todo-check="${id}"]`)?.classList.toggle("checked", completed);
+    const checkbox = root.querySelector(`[data-todo-check="${id}"]`);
+    if (checkbox) {
+      checkbox.classList.toggle("checked", completed);
+      checkbox.textContent = completed ? "☑" : "☐";
+    }
     root.querySelector(`[data-todo-id="${id}"]`)?.classList.toggle("todo-done", completed);
   }
 
@@ -2393,13 +2328,6 @@ function DailyDocumentPage({
     <div className="notebook-page" onClick={() => setMenu(null)}>
       <header className="notebook-heading">
         <div><p className="eyebrow">每日文档 · 自动创建 · 跨设备同步</p><h1>每日清单</h1><p>每天一份文档，笔记和待办都在正文里编辑；选中文字右键即可加为当天待办。</p></div>
-        <div className="daily-heading-actions">
-          <label className="secondary file-action">导入日历<input type="file" accept=".ics,text/calendar" disabled={!online || busy} onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void onImportCalendar(file).then(() => setNotice("日历事件已导入")).catch((reason) => setNotice(reason instanceof Error ? reason.message : "日历导入失败"));
-            event.target.value = "";
-          }} /></label>
-        </div>
       </header>
       <div className="daily-toolbar">
         <label htmlFor="daily-date">文档日期</label>
@@ -2433,15 +2361,6 @@ function DailyDocumentPage({
             : <button type="button" disabled={!menu.text} onClick={() => void addAsTodo()}>加为临时待办</button>}
         </div>
       )}
-      <section className="daily-calendar">
-        <div className="daily-section-title">当天日历 <span>{dayReminders.length + dayCalendar.length}</span></div>
-        {dayReminders.length === 0 && dayCalendar.length === 0
-          ? <p className="daily-empty">当天没有提醒或已连接日历的事件。</p>
-          : <div className="daily-calendar-grid">
-              {dayReminders.map((todo) => <article key={`reminder-${todo.id}`} className="daily-calendar-event"><strong>{todo.title}</strong><span>每日提醒 · {todo.assignee}</span></article>)}
-              {dayCalendar.map((event) => <article key={event.id} className="daily-calendar-event"><strong>{event.title}</strong><span>{event.allDay ? "全天" : event.start.slice(11, 16)} · {event.location || event.source}</span></article>)}
-            </div>}
-      </section>
       <p className="notebook-storage-note">每日文档与待办数据保存在同一 OSS 数据对象中。此应用不提供独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
     </div>
   );

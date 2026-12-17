@@ -305,7 +305,6 @@ test("unfinished todos from earlier documents appear in today's document", async
     version: 1,
     cases: [],
     audit: [],
-    calendarEvents: [],
     notes: [{
       id: "doc-old", title: oldKey, content: "<p>完成报告</p>", caseId: null,
       createdAt: at, updatedAt: at, listDate: oldKey, entryKind: "daily", format: "html", isDailyDocument: true,
@@ -341,7 +340,6 @@ test("each page load syncs pending todos into today's document without duplicate
     version: 1,
     cases: [],
     audit: [],
-    calendarEvents: [],
     notes: [{
       id: "doc-today", title: todayKey, content: "<p><br></p>", caseId: null,
       createdAt: at, updatedAt: at, listDate: todayKey, entryKind: "daily", format: "html", isDailyDocument: true,
@@ -381,7 +379,6 @@ test("all unfinished todos including future ones are pulled into today's documen
     version: 1,
     cases: [],
     audit: [],
-    calendarEvents: [],
     notes: [{
       id: "doc-future", title: firstKey, content: "<p>完成报告</p>", caseId: null,
       createdAt: at, updatedAt: at, listDate: firstKey, entryKind: "daily", format: "html", isDailyDocument: true,
@@ -512,16 +509,14 @@ test("completing a repeating todo creates the next occurrence", async (t) => {
     method: "POST",
     body: JSON.stringify({
       title: "周例会", dueDate: "2026-12-16", assignee: "经办人", repeat: "weekly",
-      calendarSync: true,
     }),
   });
   assert.equal(created.todo.repeat, "weekly");
-  assert.equal(created.todo.calendarSync, true);
   const result = await context.api(`/api/todos/${created.todo.id}`, {
     method: "PATCH",
     body: JSON.stringify({
       title: "周例会", dueDate: "2026-12-16", assignee: "经办人", isCompleted: true,
-      repeat: "weekly", calendarSync: true,
+      repeat: "weekly",
     }),
   });
   assert.ok(result.nextTodo);
@@ -560,24 +555,6 @@ test("todos accept slash-formatted due dates", async (t) => {
   });
   assert.equal(result.todo.dueDate, "2026-12-16");
   assert.match(result.todo.listDate, /^\d{4}-\d{2}-\d{2}$/);
-});
-
-test("calendar events can be imported, searched and deleted", async (t) => {
-  const context = await setup();
-  t.after(() => context.close());
-  const imported = await context.api("/api/calendar/events", {
-    method: "POST",
-    body: JSON.stringify({
-      replace: true,
-      events: [{ id: "event-1", title: "项目例会", start: "2026-12-16T09:00:00", end: "2026-12-16T10:00:00", location: "三楼会议室", allDay: false }],
-    }),
-  });
-  assert.equal(imported.events.length, 1);
-  const results = await context.api("/api/search?q=" + encodeURIComponent("三楼会议室"));
-  assert.ok(results.results.some((item) => item.field === "事件地点"));
-  await context.api("/api/calendar/events/event-1", { method: "DELETE" });
-  const remaining = await context.api("/api/calendar/events");
-  assert.equal(remaining.events.length, 0);
 });
 
 test("bulk imports cases and safely deletes selected records", async (t) => {

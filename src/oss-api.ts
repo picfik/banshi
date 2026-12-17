@@ -1,4 +1,4 @@
-import type { AiChatMessage, Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoRepeat } from "./types";
+import type { AiChatMessage, Analysis, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoRepeat } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -28,7 +28,6 @@ type StoredData = {
   todos: TemporaryTodo[];
   notes: Note[];
   dailyLists: DailyList[];
-  calendarEvents: CalendarEvent[];
   aiChat: AiChatMessage[];
   library: StoredLibraryFile[];
   audit: AuditEntry[];
@@ -118,7 +117,6 @@ function newData(): StoredData {
     todos: [],
     notes: [],
     dailyLists: [],
-    calendarEvents: [],
     aiChat: [],
     library: [],
     audit: [],
@@ -211,7 +209,7 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
     if (!text) continue;
     const marker = `data-todo-id="${todo.id}"`;
     const checkbox = `data-todo-check="${todo.id}"`;
-    const checkSpan = `<span class="todo-checkbox${todo.isCompleted ? " checked" : ""}" ${checkbox}></span>`;
+    const checkSpan = `<span class="todo-checkbox${todo.isCompleted ? " checked" : ""}" ${checkbox}>${todo.isCompleted ? "☑" : "☐"}</span>`;
     if (!note.content.includes(marker)) {
       const carry = todo.carriedFrom
         ? ` <span class="todo-carry">（顺延自 ${escapeHtml(todo.carriedFrom)}）</span>`
@@ -358,9 +356,7 @@ async function ensureLoaded(): Promise<void> {
           todo.isCompleted = Boolean(todo.isCompleted);
           todo.completedAt = todo.completedAt ?? null;
           todo.repeat ??= "none";
-          todo.calendarSync = Boolean(todo.calendarSync);
         });
-        if (!Array.isArray(remote.calendarEvents)) remote.calendarEvents = [];
         if (!Array.isArray(remote.aiChat)) remote.aiChat = [];
         if (remote.notes === undefined) remote.notes = [];
         if (!Array.isArray(remote.notes)) throw new Error("OSS 在线笔记数据结构无效；为避免覆盖数据，已停止加载");
@@ -793,10 +789,6 @@ function search(query: string) {
     addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办内容", value: todo.title });
     addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办经办人", value: todo.assignee });
   }
-  for (const event of currentData().calendarEvents) {
-    addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件标题", value: event.title });
-    addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件地点", value: event.location });
-  }
   for (const list of currentData().dailyLists) {
     addDaily({ dailyDate: list.date, caseTitle: "每日清单", field: "清单日期", value: list.date });
   }
@@ -976,12 +968,11 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
     const repeat = parseRepeat(body.repeat);
-    const calendarSync = Boolean(body.calendarSync);
     const todo: TemporaryTodo = {
       id: crypto.randomUUID(), title, dueDate, assignee,
       isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
       listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
-      repeat, calendarSync,
+      repeat,
       sourceNoteId: typeof body.sourceNoteId === "string" ? body.sourceNoteId : null,
       sourceText: typeof body.sourceText === "string" ? body.sourceText.slice(0, 2000) : null,
     };
@@ -989,7 +980,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     prepareDailyLists(currentData(), listDate, false);
     currentData().todos.push(todo);
     const auditLength = currentData().audit.length;
-    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind, repeat, calendarSync });
+    addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind, repeat });
     try {
       return { todo, sync: await save() };
     } catch (reason) {
@@ -1012,13 +1003,12 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const previous = structuredClone(todo);
     const becomingCompleted = body.isCompleted === true && !todo.isCompleted;
     const repeat = body.repeat === undefined ? parseRepeat(todo.repeat) : parseRepeat(body.repeat);
-    const calendarSync = body.calendarSync === undefined ? Boolean(todo.calendarSync) : Boolean(body.calendarSync);
     if (body.isCompleted !== undefined) {
       todo.isCompleted = body.isCompleted;
       todo.completedAt = body.isCompleted ? new Date().toISOString() : null;
     }
     Object.assign(todo, {
-      title, dueDate, assignee, repeat, calendarSync,
+      title, dueDate, assignee, repeat,
       updatedAt: new Date().toISOString(),
     });
     let nextTodo: TemporaryTodo | null = null;
@@ -1041,7 +1031,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       currentData().todos.push(nextTodo);
     }
     const auditLength = currentData().audit.length;
-    addAudit("todo_updated", null, { todoId: todo.id, title, dueDate, assignee, repeat, calendarSync });
+    addAudit("todo_updated", null, { todoId: todo.id, title, dueDate, assignee, repeat });
     if (nextTodo) addAudit("todo_repeat_created", null, { todoId: nextTodo.id, title, dueDate: nextDateValue, from: todo.id });
     try {
       return { todo, nextTodo, sync: await save() };
@@ -1092,52 +1082,6 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       return { ok: true, sync: await save() };
     } catch (reason) {
       currentData().aiChat = previous;
-      throw reason;
-    }
-  }
-  if (method === "GET" && segments.join("/") === "api/calendar/events") {
-    return { events: [...currentData().calendarEvents].sort((a, b) => a.start.localeCompare(b.start)) };
-  }
-  if (method === "POST" && segments.join("/") === "api/calendar/events") {
-    if (!Array.isArray(body.events)) error(400, "INVALID_CALENDAR_EVENTS", "日历事件格式无效");
-    const events: CalendarEvent[] = body.events.map((item: unknown) => {
-      const value = (item ?? {}) as Record<string, unknown>;
-      const title = typeof value.title === "string" ? value.title.trim().slice(0, 200) : "";
-      const start = typeof value.start === "string" ? value.start : "";
-      if (!title || !/^\d{4}-\d{2}-\d{2}/.test(start)) error(400, "INVALID_CALENDAR_EVENT", "日历事件标题或开始时间无效");
-      return {
-        id: typeof value.id === "string" && value.id ? value.id : crypto.randomUUID(),
-        title,
-        start,
-        end: typeof value.end === "string" ? value.end : start,
-        location: typeof value.location === "string" ? value.location.slice(0, 200) : "",
-        source: typeof value.source === "string" ? value.source.slice(0, 120) : "导入日历",
-        allDay: Boolean(value.allDay),
-      };
-    });
-    const previous = currentData().calendarEvents;
-    currentData().calendarEvents = body.replace === true
-      ? events
-      : [...previous.filter((item) => !events.some((next) => next.id === item.id)), ...events];
-    const auditLength = currentData().audit.length;
-    addAudit("calendar_events_imported", null, { count: events.length, replace: Boolean(body.replace) });
-    try {
-      return { events: currentData().calendarEvents, sync: await save() };
-    } catch (reason) {
-      currentData().calendarEvents = previous;
-      currentData().audit.length = auditLength;
-      throw reason;
-    }
-  }
-  if (segments.length === 4 && segments[0] === "api" && segments[1] === "calendar" && segments[2] === "events" && method === "DELETE") {
-    const previous = currentData().calendarEvents;
-    currentData().calendarEvents = previous.filter((item) => item.id !== segments[3]);
-    if (currentData().calendarEvents.length === previous.length) error(404, "CALENDAR_EVENT_NOT_FOUND", "未找到该日历事件");
-    addAudit("calendar_event_deleted", null, { eventId: segments[3] });
-    try {
-      return { ok: true, sync: await save() };
-    } catch (reason) {
-      currentData().calendarEvents = previous;
       throw reason;
     }
   }
