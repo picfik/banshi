@@ -2365,20 +2365,23 @@ function DailyDocumentPage({
     }
     const quill = quillRef.current;
     const text = menu.text;
-    const todo = await onCreateTextTodo(text, documentNote.id);
-    if (quill && todo) {
-      quill.deleteText(menu.index, menu.length);
-      const noteHeadingIndex = quill.getText().indexOf("笔记区域");
-      const insertAt = noteHeadingIndex >= 0 ? noteHeadingIndex : Math.max(0, quill.getLength() - 1);
-      quill.insertText(insertAt, text, "todo", todo.id);
-      quill.insertText(insertAt, "☐", "todoCheck", todo.id);
-      quill.insertText(insertAt + 1 + text.length, "\n");
-      dirtyRef.current = true;
-      setDirtyTick((value) => value + 1);
-      setNotice("已移到待办区域并标记");
-    } else {
+    if (!quill) {
       setNotice("加为待办失败");
+      setMenu(null);
+      return;
     }
+    quill.deleteText(menu.index, menu.length);
+    dirtyRef.current = true;
+    setDirtyTick((value) => value + 1);
+    await saveDocument();
+    const todo = await onCreateTextTodo(text, documentNote.id);
+    if (!todo) {
+      setNotice("加为待办失败");
+      setMenu(null);
+      return;
+    }
+    await onEnsureDate(selectedDate);
+    setNotice("已移到待办区域并标记");
     setMenu(null);
   }
 

@@ -208,6 +208,30 @@ function ensureDocumentSections(content: string): string {
   return `${TODO_SECTION_TITLE}${todoBlocks.join("")}${NOTE_SECTION_TITLE}${noteBlocks.join("") || "<p><br></p>"}`;
 }
 
+function stripRichText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function removeSourceTextParagraphs(content: string, sourceText: string): string {
+  const target = sourceText.replace(/\s+/g, " ").trim();
+  if (!target) return content;
+  return content.replace(/<(p|li|div|blockquote)\b[^>]*>[\s\S]*?<\/\1>/gi, (block) => {
+    if (block.includes("data-todo-id=")) return block;
+    const plain = stripRichText(block);
+    if (plain === "待办区域" || plain === "笔记区域") return block;
+    return plain.includes(target) ? "" : block;
+  });
+}
+
 function syncDailyDocument(store: StoredData, date: string): { note: Note; created: boolean; changed: boolean } {
   const at = new Date().toISOString();
   let note = store.notes.find((item) => item.isDailyDocument && item.listDate === date);
@@ -271,6 +295,13 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
       }
       if (!todo.isCompleted && note.content.includes(doneMarker)) {
         note.content = note.content.replace(doneMarker, activeMarker);
+        changed = true;
+      }
+    }
+    if (todo.sourceText) {
+      const cleaned = removeSourceTextParagraphs(note.content, todo.sourceText);
+      if (cleaned !== note.content) {
+        note.content = cleaned;
         changed = true;
       }
     }

@@ -400,6 +400,38 @@ test("daily document migrates legacy mixed content into todo and note sections",
   assert.ok(doc.content.indexOf("继续记笔记") > doc.content.indexOf("笔记区域"));
 });
 
+test("syncing a todo removes its original note paragraph", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const date = new Date();
+  const todayKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const at = date.toISOString();
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    notes: [{
+      id: "source-doc", title: todayKey,
+      content: '<p><strong>待办区域</strong></p><p><span class="todo-checkbox" data-todo-check="source-todo">☐</span><span class="todo-mark" data-todo-id="source-todo">原始笔记文字</span></p><p><strong>笔记区域</strong></p><p>原始笔记文字</p><p>其他笔记</p>',
+      caseId: null, createdAt: at, updatedAt: at, listDate: todayKey,
+      entryKind: "daily", format: "html", isDailyDocument: true,
+    }],
+    todos: [{
+      id: "source-todo", title: "原始笔记文字", dueDate: todayKey, assignee: "经办人",
+      isCompleted: false, completedAt: null, createdAt: at, updatedAt: at,
+      listDate: todayKey, entryKind: "todo", originalDueDate: todayKey,
+      sourceNoteId: "source-doc", sourceText: "原始笔记文字",
+    }],
+  })], { type: "application/json" }));
+
+  await context.api("/api/todos");
+  const { notes } = await context.api("/api/notes");
+  const doc = notes.find((note) => note.id === "source-doc");
+  assert.ok(doc.content.includes('data-todo-id="source-todo"'));
+  assert.ok(!doc.content.includes("<p>原始笔记文字</p>"));
+  assert.ok(doc.content.includes("其他笔记"));
+});
+
 test("all unfinished todos including future ones are pulled into today's document", async (t) => {
   const context = await setup();
   t.after(() => context.close());
