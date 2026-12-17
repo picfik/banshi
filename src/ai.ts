@@ -308,22 +308,36 @@ async function requestChat(
   return content.trim();
 }
 
+function toPlainChatText(content: string): string {
+  return content
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?/m, "").replace(/\n?```$/m, "").trim())
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^[\s]*[-*+]\s+/gm, "")
+    .replace(/^[\s]*\d+\.\s+/gm, "")
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .trim();
+}
+
 export async function chatWithAi(
   question: string,
   context: string,
   history: ChatTurn[],
   preferences: AiPreferences,
 ): Promise<string> {
-  return requestChat(
+  const answer = await requestChat(
     [
       "你是这个办事台账系统的长期办公助手，熟悉全部事项、步骤、附件、每日文档、待办、文件库、操作审计和此前所有聊天。",
       "回答前先依据提供的完整数据摘要综合判断；数据中没有依据时明确说明，不要编造。可主动指出风险、遗漏、待办优先级和下一步建议。",
-      "回答用简体中文，条理清晰但不要冗长。若用户要求新增、修改或删除内容，请说明可执行操作和对象，不要虚构已完成。",
+      "回答用简体中文纯文本，条理清晰但不要冗长；不要使用 Markdown、标题井号、星号加粗、列表符号或代码块，只用普通段落和必要的换行。若用户要求新增、修改或删除内容，请说明可执行操作和对象，不要虚构已完成。",
       context ? `完整数据摘要：\n${context.slice(0, 80000)}` : "当前没有可读取的数据摘要。",
     ].join("\n\n"),
     [...history.slice(-8), { role: "user", content: question }],
     preferences,
   );
+  return toPlainChatText(answer);
 }
 
 export async function ocrImage(file: File, preferences: AiPreferences): Promise<string> {
