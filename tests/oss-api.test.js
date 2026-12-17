@@ -528,19 +528,20 @@ test("completing a repeating todo creates the next occurrence", async (t) => {
   assert.equal(todos.todos.length, 2);
 });
 
-test("AI chat history persists through the OSS data store", async (t) => {
+test("AI chat history keeps all messages through the OSS data store", async (t) => {
   const context = await setup();
   t.after(() => context.close());
+  const messages = Array.from({ length: 120 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: `历史消息 ${index + 1}`,
+  }));
   const saved = await context.api("/api/ai/chat", {
     method: "POST",
-    body: JSON.stringify({ messages: [
-      { role: "user", content: "最近有什么待办？" },
-      { role: "assistant", content: "周例会尚未完成。" },
-    ] }),
+    body: JSON.stringify({ messages }),
   });
-  assert.equal(saved.messages.length, 2);
+  assert.equal(saved.messages.length, 120);
   const loaded = await context.api("/api/ai/chat");
-  assert.deepEqual(loaded.messages, saved.messages);
+  assert.deepEqual(loaded.messages, messages);
   await context.api("/api/ai/chat", { method: "DELETE" });
   const cleared = await context.api("/api/ai/chat");
   assert.equal(cleared.messages.length, 0);

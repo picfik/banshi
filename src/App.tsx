@@ -1226,13 +1226,97 @@ function App() {
     }
   }
 
-  function aiContext(): string {
-    const noteLines = notes.slice(0, 60).map((note) =>
-      `- [${note.listDate ?? noteDateKey(note)}] ${note.title}：${richTextToPlain(note.content).slice(0, 500)}`);
-    const todoLines = todos.slice(0, 80).map((todo) =>
-      `- ${todo.isCompleted ? "已完成" : "未完成"} ${todo.entryKind === "reminder" ? "提醒" : "待办"} ${todo.title}（截止 ${todo.dueDate}，经办 ${todo.assignee}）`);
-    const caseLines = cases.slice(0, 40).map((record) => `- 事项 ${record.title}：${record.description.slice(0, 240)}`);
-    return [...noteLines, ...todoLines, ...caseLines].join("\n");
+  async function aiContext(): Promise<string> {
+    const trim = (value: string, max: number) => value.length > max ? `${value.slice(0, max)}…` : value;
+    let auditEntries = audit;
+    try {
+      const result = await api<{ audit: AuditEntry[] }>("/api/audit");
+      auditEntries = result.audit;
+      setAudit(result.audit);
+    } catch {
+      auditEntries = audit;
+    }
+    const handlingPathTitles = new Map((config?.handlingPaths ?? []).map((path) => [path.id, path.title]));
+    const payload = {
+      当前日期: today,
+      数据范围: "当前数据空间中的全部事项、步骤、附件信息、每日文档、待办、文件库、操作审计与聊天历史",
+      事项: cases.map((record) => ({
+        标题: record.title,
+        描述: trim(record.description, 2000),
+        来源: record.source,
+        重要: Boolean(record.isImportant),
+        搁置: Boolean(record.isOnHold),
+        办理路径: record.handlingPath ? handlingPathTitles.get(record.handlingPath) ?? record.handlingPath : null,
+        创建时间: record.createdAt,
+        更新时间: record.updatedAt,
+        AI分析: record.aiAnalysis ? trim(JSON.stringify(record.aiAnalysis), 3000) : null,
+        步骤: record.steps.map((step) => ({
+          标题: step.title,
+          阶段: step.stageTitle,
+          状态: step.status === "completed" ? "已完成" : "未完成",
+          指引: trim(step.guidance, 800),
+          办理记录: trim(step.note, 2000),
+          完成人: step.completedBy,
+          完成时间: step.completedAt,
+          复核: step.humanReview,
+          采购步骤: step.procurementSteps?.map((item) => ({
+            标题: item.title,
+            状态: item.status === "completed" ? "已完成" : "未完成",
+            提示: trim(item.guidance, 500),
+            记录: trim(item.note, 1200),
+          })) ?? [],
+          附件: step.attachments.map((attachment) => ({
+            名称: attachment.filename,
+            类型: attachment.contentType,
+            大小: attachment.size,
+            上传时间: attachment.uploadedAt,
+            AI分析: attachment.analysis ? trim(JSON.stringify(attachment.analysis), 2000) : null,
+          })),
+        })),
+      })),
+      每日文档与笔记: notes.map((note) => ({
+        日期: note.listDate ?? noteDateKey(note),
+        标题: note.title,
+        类型: note.entryKind ?? "idea",
+        内容: trim(richTextToPlain(note.content), 8000),
+        更新时间: note.updatedAt,
+      })),
+      待办: todos.map((todo) => ({
+        标题: todo.title,
+        状态: todo.isCompleted ? "已完成" : "未完成",
+        类型: todo.entryKind === "reminder" ? "提醒" : "待办",
+        截止日期: todo.dueDate,
+        归属日期: todo.listDate ?? "",
+        经办人: todo.assignee,
+        重复: todo.repeat ?? "none",
+        原文: todo.sourceText ?? "",
+        顺延自: todo.carriedFrom ?? "",
+      })),
+      文件库: libraryFiles.map((file) => ({
+        名称: file.filename,
+        说明: trim(file.description, 2000),
+        类型: file.contentType,
+        大小: file.size,
+        上传时间: file.createdAt,
+      })),
+      操作审计: auditEntries.slice(-300).map((entry) => ({
+        时间: entry.at,
+        操作: entry.action,
+        事项ID: entry.caseId,
+        详情: trim(JSON.stringify(entry.detail), 1500),
+      })),
+      聊天历史: chatMessages.map((message) => ({
+        角色: message.role === "user" ? "用户" : "助手",
+        内容: trim(message.content, 6000),
+      })),
+      流程配置: {
+        阶段: config?.stages ?? [],
+        办理路径: config?.handlingPaths ?? [],
+        采购模式: config?.procurementModes ?? [],
+      },
+    };
+    const text = JSON.stringify(payload, null, 2);
+    return text.length > 80000 ? `${text.slice(0, 80000)}\n…（上下文过长，已截断最早部分）` : text;
   }
 
   async function sendChat(question: string) {
@@ -1265,13 +1349,13 @@ function App() {
         answer = `已搜索“${query}”，找到 ${result.total} 条结果。`;
       } else {
         const { chatWithAi } = await import("./ai");
-        answer = await chatWithAi(text, aiContext(), history, config.aiPreferences);
+        answer = await chatWithAi(text, await aiContext(), history, config.aiPreferences);
       }
     } catch (reason) {
       handleError(reason);
       answer = "处理失败，请检查 AI 设置或稍后重试。";
     }
-    const nextMessages = [...baseMessages, { role: "assistant" as const, content: answer }].slice(-100);
+    const nextMessages = [...baseMessages, { role: "assistant" as const, content: answer }];
     setChatMessages(nextMessages);
     try {
       const saved = await api<{ sync: SyncStatus }>("/api/ai/chat", {

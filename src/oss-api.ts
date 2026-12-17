@@ -1056,7 +1056,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   }
   if (method === "POST" && segments.join("/") === "api/ai/chat") {
     if (!Array.isArray(body.messages)) error(400, "INVALID_CHAT_HISTORY", "聊天记录格式无效");
-    const messages: AiChatMessage[] = body.messages.slice(-100).map((item: unknown) => {
+    const messages: AiChatMessage[] = body.messages.map((item: unknown) => {
       const value = (item ?? {}) as Record<string, unknown>;
       if (value.role !== "user" && value.role !== "assistant") error(400, "INVALID_CHAT_HISTORY", "聊天角色无效");
       if (typeof value.content !== "string" || value.content.length > 20000) error(400, "INVALID_CHAT_HISTORY", "聊天内容无效");
