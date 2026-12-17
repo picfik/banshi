@@ -132,14 +132,6 @@ function normalizeDueDate(value: unknown): string {
   return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
 }
 
-function distanceInMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const toRad = (value: number) => value * Math.PI / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
 function parseIcs(text: string, source: string): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   let current: Partial<CalendarEvent> | null = null;
@@ -234,7 +226,6 @@ function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
-  const [locationAlerts, setLocationAlerts] = useState(false);
   const [selectionMenu, setSelectionMenu] = useState<{ text: string; x: number; y: number } | null>(null);
   const [hiddenAnalysisIds, setHiddenAnalysisIds] = useState<string[]>(() => {
     try {
@@ -347,30 +338,6 @@ function App() {
       document.removeEventListener("visibilitychange", checkDate);
     };
   }, [handleError, loadWorkspace, today]);
-
-  useEffect(() => {
-    if (!locationAlerts || !navigator.geolocation) return;
-    const triggered = new Set<string>();
-    const watchId = navigator.geolocation.watchPosition((position) => {
-      for (const todo of todos) {
-        const location = todo.location;
-        if (todo.isCompleted || !location || location.lat === null || location.lng === null || triggered.has(todo.id)) continue;
-        const distance = distanceInMeters(
-          position.coords.latitude, position.coords.longitude,
-          location.lat, location.lng,
-        );
-        if (distance > location.radiusMeters) continue;
-        triggered.add(todo.id);
-        const message = `已到达提醒位置：${location.label}`;
-        if ("Notification" in window && Notification.permission === "granted") {
-          new Notification(todo.title, { body: message });
-        } else {
-          window.alert(`${todo.title}\n${message}`);
-        }
-      }
-    }, () => undefined, { enableHighAccuracy: true, maximumAge: 60000 });
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [locationAlerts, todos]);
 
   useEffect(() => {
     const handleSelection = () => {
@@ -1042,12 +1009,6 @@ function App() {
       isCompleted: todoEditing?.isCompleted ?? false,
       repeat: form.get("repeat") || "none",
       calendarSync: form.get("calendarSync") === "on",
-      location: {
-        label: String(form.get("locationLabel") ?? "").trim(),
-        lat: form.get("lat") ? Number(form.get("lat")) : null,
-        lng: form.get("lng") ? Number(form.get("lng")) : null,
-        radiusMeters: form.get("radiusMeters") ? Number(form.get("radiusMeters")) : 500,
-      },
     };
     setBusy(true);
     setError("");
@@ -1184,7 +1145,6 @@ function App() {
           assignee: todo.assignee,
           isCompleted: !todo.isCompleted,
           repeat: todo.repeat ?? "none",
-          location: todo.location ?? null,
           calendarSync: Boolean(todo.calendarSync),
         }),
       });
@@ -1752,18 +1712,11 @@ function App() {
               initialDate={notebookLaunch?.date ?? null}
               busy={busy}
               online={online}
-              locationAlerts={locationAlerts}
               onUpdate={updateNote}
               onEnsureDate={ensureDailyDate}
               onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text)}
               onToggleTodo={toggleTodoCompleted}
               onImportCalendar={importCalendarFile}
-              onToggleLocationAlerts={() => {
-                if (!locationAlerts && "Notification" in window && Notification.permission === "default") {
-                  void Notification.requestPermission();
-                }
-                setLocationAlerts((current) => !current);
-              }}
             />
           ) : libraryPage ? (
             <FileLibraryPage
@@ -2077,14 +2030,6 @@ function App() {
               </label>
               <label className="todo-check"><input name="calendarSync" type="checkbox" defaultChecked={Boolean(todoEditing?.calendarSync)} /> 同步到日历汇总</label>
             </div>
-            <div className="todo-form-row">
-              <label>位置名称<input name="locationLabel" maxLength={160} defaultValue={todoEditing?.location?.label ?? ""} placeholder="例如：单位大门" /></label>
-              <label>半径（米）<input name="radiusMeters" type="number" min={100} max={10000} step={100} defaultValue={todoEditing?.location?.radiusMeters ?? 500} /></label>
-            </div>
-            <div className="todo-form-row">
-              <label>纬度<input name="lat" type="number" step="any" defaultValue={todoEditing?.location?.lat ?? ""} placeholder="可选" /></label>
-              <label>经度<input name="lng" type="number" step="any" defaultValue={todoEditing?.location?.lng ?? ""} placeholder="可选" /></label>
-            </div>
             <div className="modal-actions">
               <button type="button" className="secondary" onClick={() => { setTodoEditing(null); }}>清空</button>
               <button className="primary" disabled={busy}>{busy ? "正在保存…" : todoEditing ? "保存修改" : "新增待办"}</button>
@@ -2105,7 +2050,7 @@ function App() {
                 b.updatedAt.localeCompare(a.updatedAt))
               .map((todo) => (
               <article key={todo.id} className={todo.isCompleted ? "completed" : ""}>
-                <div><strong>{todo.title}</strong><span>截止 {todo.dueDate} · 经办人 {todo.assignee}{todo.repeat && todo.repeat !== "none" ? ` · 重复${todo.repeat === "daily" ? "每天" : todo.repeat === "weekly" ? "每周" : "每月"}` : ""}{todo.location?.label ? ` · 到达${todo.location.label}` : ""}</span></div>
+                <div><strong>{todo.title}</strong><span>截止 {todo.dueDate} · 经办人 {todo.assignee}{todo.repeat && todo.repeat !== "none" ? ` · 重复${todo.repeat === "daily" ? "每天" : todo.repeat === "weekly" ? "每周" : "每月"}` : ""}</span></div>
                 <div>
                   <button className="text-button" onClick={() => setTodoEditing(todo)}>修改</button>
                   <button className="text-button" onClick={() => void toggleTodoCompleted(todo)}>{todo.isCompleted ? "恢复未完成" : "标记完成"}</button>
@@ -2195,13 +2140,11 @@ function DailyDocumentPage({
   initialDate,
   busy,
   online,
-  locationAlerts,
   onUpdate,
   onEnsureDate,
   onCreateTextTodo,
   onToggleTodo,
   onImportCalendar,
-  onToggleLocationAlerts,
 }: {
   notes: Note[];
   todos: TemporaryTodo[];
@@ -2210,13 +2153,11 @@ function DailyDocumentPage({
   initialDate: string | null;
   busy: boolean;
   online: boolean;
-  locationAlerts: boolean;
   onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
   onEnsureDate: (date: string) => Promise<void>;
   onCreateTextTodo: (text: string, noteId: string) => Promise<TemporaryTodo | null>;
   onToggleTodo: (todo: TemporaryTodo) => void;
   onImportCalendar: (file: File) => Promise<void>;
-  onToggleLocationAlerts: () => void;
 }) {
   const todayKey = today || toDateKey();
   const [selectedDate, setSelectedDate] = useState(() => initialDate ?? (today || toDateKey()));
@@ -2403,7 +2344,6 @@ function DailyDocumentPage({
             if (file) void onImportCalendar(file).then(() => setNotice("日历事件已导入")).catch((reason) => setNotice(reason instanceof Error ? reason.message : "日历导入失败"));
             event.target.value = "";
           }} /></label>
-          <button type="button" className={locationAlerts ? "primary" : "secondary"} onClick={onToggleLocationAlerts}>{locationAlerts ? "位置提醒已开启" : "开启位置提醒"}</button>
         </div>
       </header>
       <div className="daily-toolbar">

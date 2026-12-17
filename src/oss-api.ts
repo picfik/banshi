@@ -1,4 +1,4 @@
-import type { AiChatMessage, Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoLocation, TodoRepeat } from "./types";
+import type { AiChatMessage, Analysis, CalendarEvent, CaseRecord, DailyList, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, TemporaryTodo, TodoRepeat } from "./types";
 import { getObjectKey, getOssClient, signOssObject } from "./oss";
 import { ApiError } from "./api-error";
 import { getDefaultAiPreferences, type AiPreferences } from "./ai";
@@ -162,19 +162,6 @@ function parseRepeat(value: unknown): TodoRepeat {
   return typeof value === "string" && REPEAT_VALUES.has(value as TodoRepeat) ? value as TodoRepeat : "none";
 }
 
-function parseLocation(value: unknown): TodoLocation | null {
-  if (!value || typeof value !== "object") return null;
-  const input = value as Record<string, unknown>;
-  const label = typeof input.label === "string" ? input.label.trim().slice(0, 160) : "";
-  if (!label) return null;
-  const lat = typeof input.lat === "number" && Number.isFinite(input.lat) ? input.lat : null;
-  const lng = typeof input.lng === "number" && Number.isFinite(input.lng) ? input.lng : null;
-  const radiusMeters = typeof input.radiusMeters === "number" && Number.isFinite(input.radiusMeters)
-    ? Math.min(10000, Math.max(100, Math.round(input.radiusMeters)))
-    : 500;
-  return { label, lat, lng, radiusMeters };
-}
-
 function nextRepeatDate(date: string, repeat: TodoRepeat): string | null {
   if (repeat === "none" || !isValidDateKey(date)) return null;
   const value = new Date(`${date}T00:00:00`);
@@ -285,10 +272,11 @@ function prepareDailyLists(store: StoredData, targetDate: string, carryOver = tr
       changed = true;
     }
     ensureList(todo.listDate);
-    if (shouldCarry && !todo.isCompleted && isValidDateKey(todo.listDate) && todo.listDate < targetDate) {
-      const from = todo.listDate;
+    if (shouldCarry && !todo.isCompleted && (todo.listDate !== targetDate || todo.dueDate !== targetDate)) {
+      const from = isValidDateKey(todo.dueDate) ? todo.dueDate : (isValidDateKey(todo.listDate) ? todo.listDate : targetDate);
+      if (!todo.originalDueDate && isValidDateKey(todo.dueDate)) todo.originalDueDate = todo.dueDate;
       todo.carriedFrom = from;
-      if (isValidDateKey(todo.dueDate) && todo.dueDate < targetDate) todo.dueDate = targetDate;
+      todo.dueDate = targetDate;
       todo.listDate = targetDate;
       todo.updatedAt = new Date().toISOString();
       changed = true;
@@ -344,12 +332,6 @@ async function ensureLoaded(): Promise<void> {
           todo.completedAt = todo.completedAt ?? null;
           todo.repeat ??= "none";
           todo.calendarSync = Boolean(todo.calendarSync);
-          if (todo.location) {
-            todo.location.label ??= "";
-            todo.location.lat ??= null;
-            todo.location.lng ??= null;
-            todo.location.radiusMeters ??= 500;
-          }
         });
         if (!Array.isArray(remote.calendarEvents)) remote.calendarEvents = [];
         if (!Array.isArray(remote.aiChat)) remote.aiChat = [];
@@ -783,7 +765,6 @@ function search(query: string) {
   for (const todo of currentData().todos) {
     addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办内容", value: todo.title });
     addDaily({ dailyDate: todo.listDate, caseTitle: todo.entryKind === "reminder" ? "每日提醒" : "每日待办", field: "待办经办人", value: todo.assignee });
-    if (todo.location?.label) addDaily({ dailyDate: todo.listDate, caseTitle: "每日提醒", field: "提醒位置", value: todo.location.label });
   }
   for (const event of currentData().calendarEvents) {
     addDaily({ dailyDate: event.start.slice(0, 10), caseTitle: "日历事件", field: "事件标题", value: event.title });
@@ -968,13 +949,12 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
     const repeat = parseRepeat(body.repeat);
-    const location = parseLocation(body.location);
     const calendarSync = Boolean(body.calendarSync);
     const todo: TemporaryTodo = {
       id: crypto.randomUUID(), title, dueDate, assignee,
       isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
       listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
-      repeat, location, calendarSync,
+      repeat, calendarSync,
       sourceNoteId: typeof body.sourceNoteId === "string" ? body.sourceNoteId : null,
       sourceText: typeof body.sourceText === "string" ? body.sourceText.slice(0, 2000) : null,
     };
@@ -1005,14 +985,13 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     const previous = structuredClone(todo);
     const becomingCompleted = body.isCompleted === true && !todo.isCompleted;
     const repeat = body.repeat === undefined ? parseRepeat(todo.repeat) : parseRepeat(body.repeat);
-    const location = body.location === undefined ? todo.location ?? null : parseLocation(body.location);
     const calendarSync = body.calendarSync === undefined ? Boolean(todo.calendarSync) : Boolean(body.calendarSync);
     if (body.isCompleted !== undefined) {
       todo.isCompleted = body.isCompleted;
       todo.completedAt = body.isCompleted ? new Date().toISOString() : null;
     }
     Object.assign(todo, {
-      title, dueDate, assignee, repeat, location, calendarSync,
+      title, dueDate, assignee, repeat, calendarSync,
       updatedAt: new Date().toISOString(),
     });
     let nextTodo: TemporaryTodo | null = null;

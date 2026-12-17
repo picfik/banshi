@@ -365,10 +365,11 @@ test("each page load syncs pending todos into today's document without duplicate
   assert.equal(docAgain.content.split('data-todo-id="todo-today"').length - 1, 1);
 });
 
-test("future daily documents do not pre-carry unfinished todos", async (t) => {
+test("all unfinished todos including future ones are pulled into today's document", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const todayKey = dateKey(new Date());
   const first = new Date(2099, 0, 2, 12, 0, 0);
   const second = new Date(2099, 0, 3, 12, 0, 0);
   const firstKey = dateKey(first);
@@ -399,10 +400,13 @@ test("future daily documents do not pre-carry unfinished todos", async (t) => {
   const nextDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === secondKey);
   assert.ok(nextDoc);
   assert.ok(!nextDoc.content.includes('data-todo-id="todo-future"'));
+  const todayDoc = notes.notes.find((note) => note.isDailyDocument && note.listDate === todayKey);
+  assert.ok(todayDoc.content.includes('data-todo-id="todo-future"'));
   const todos = await context.api("/api/todos");
   const todo = todos.todos.find((item) => item.id === "todo-future");
-  assert.equal(todo.listDate, firstKey);
-  assert.equal(todo.sourceNoteId, "doc-future");
+  assert.equal(todo.listDate, todayKey);
+  assert.equal(todo.dueDate, todayKey);
+  assert.equal(todo.sourceNoteId, todayDoc.id);
 });
 
 test("global search finds every daily list by date", async (t) => {
@@ -480,7 +484,7 @@ test("new notes and todos are bound to today's daily list", async (t) => {
   assert.ok(result.lists.some((list) => list.date === today));
 });
 
-test("rich text notes, todos and locations are searchable as plain text", async (t) => {
+test("rich text notes and todos are searchable as plain text", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   await context.api("/api/notes", {
@@ -491,13 +495,12 @@ test("rich text notes, todos and locations are searchable as plain text", async 
     method: "POST",
     body: JSON.stringify({
       title: "取材料", dueDate: "2026-12-16", assignee: "经办人", entryKind: "reminder",
-      location: { label: "档案馆", lat: 30.1, lng: 120.1, radiusMeters: 300 },
     }),
   });
   const noteResults = await context.api("/api/search?q=" + encodeURIComponent("咖啡机"));
   assert.ok(noteResults.results.some((item) => item.field === "笔记内容" && item.noteId));
-  const locationResults = await context.api("/api/search?q=" + encodeURIComponent("档案馆"));
-  assert.ok(locationResults.results.some((item) => item.field === "提醒位置"));
+  const todoResults = await context.api("/api/search?q=" + encodeURIComponent("取材料"));
+  assert.ok(todoResults.results.some((item) => item.field === "待办内容"));
 });
 
 test("completing a repeating todo creates the next occurrence", async (t) => {
@@ -507,7 +510,7 @@ test("completing a repeating todo creates the next occurrence", async (t) => {
     method: "POST",
     body: JSON.stringify({
       title: "周例会", dueDate: "2026-12-16", assignee: "经办人", repeat: "weekly",
-      calendarSync: true, location: { label: "会议室", lat: null, lng: null, radiusMeters: 500 },
+      calendarSync: true,
     }),
   });
   assert.equal(created.todo.repeat, "weekly");
@@ -516,7 +519,7 @@ test("completing a repeating todo creates the next occurrence", async (t) => {
     method: "PATCH",
     body: JSON.stringify({
       title: "周例会", dueDate: "2026-12-16", assignee: "经办人", isCompleted: true,
-      repeat: "weekly", calendarSync: true, location: created.todo.location,
+      repeat: "weekly", calendarSync: true,
     }),
   });
   assert.ok(result.nextTodo);
