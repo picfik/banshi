@@ -221,6 +221,11 @@ function stripRichText(html: string): string {
     .trim();
 }
 
+function backToNoteLink(todo: TemporaryTodo): string {
+  if (!todo.originNoteId) return "";
+  return ` <span class="todo-back-link" data-back-note="${escapeHtml(todo.originNoteId)}" data-back-text="${escapeHtml(todo.originText ?? todo.title)}">回到笔记</span>`;
+}
+
 function removeSourceTextParagraphs(content: string, sourceText: string): string {
   const target = sourceText.replace(/\s+/g, " ").trim();
   if (!target) return content;
@@ -269,7 +274,7 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         : "";
       const noteIndex = note.content.indexOf(NOTE_SECTION_TITLE);
       const insertAt = noteIndex >= 0 ? noteIndex : note.content.length;
-      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}</p>`;
+      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}${backToNoteLink(todo)}</p>`;
       note.content = `${note.content.slice(0, insertAt)}${todoBlock}${note.content.slice(insertAt)}`;
       changed = true;
     } else {
@@ -296,6 +301,16 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
       if (!todo.isCompleted && note.content.includes(doneMarker)) {
         note.content = note.content.replace(doneMarker, activeMarker);
         changed = true;
+      }
+      if (todo.originNoteId) {
+        const backClass = `data-back-note="${escapeHtml(todo.originNoteId)}"`;
+        if (!note.content.includes(backClass)) {
+          const activeSpan = `<span class="todo-mark" ${marker}>`;
+          const doneSpan = `<span class="todo-mark todo-done" ${marker}>`;
+          const targetSpan = note.content.includes(doneSpan) ? doneSpan : activeSpan;
+          note.content = note.content.replace(targetSpan, `${targetSpan}${backToNoteLink(todo)}`);
+          changed = true;
+        }
       }
     }
     if (todo.sourceText) {
@@ -1060,6 +1075,8 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       repeat,
       sourceNoteId: typeof body.sourceNoteId === "string" ? body.sourceNoteId : null,
       sourceText: typeof body.sourceText === "string" ? body.sourceText.slice(0, 2000) : null,
+      originNoteId: typeof body.originNoteId === "string" ? body.originNoteId : null,
+      originText: typeof body.originText === "string" ? body.originText.slice(0, 2000) : null,
     };
     const dailyListsBefore = structuredClone(currentData().dailyLists);
     const notesBefore = structuredClone(currentData().notes);

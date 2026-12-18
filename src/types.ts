@@ -152,5 +152,7 @@ export type TemporaryTodo = {
   repeat?: TodoRepeat;
   sourceNoteId?: string | null;
   sourceText?: string | null;
+  originNoteId?: string | null;
+  originText?: string | null;
 };
 

@@ -533,6 +533,44 @@ test("carrying unfinished todos to today is idempotent", async (t) => {
   assert.equal(after.listDate, target);
 });
 
+test("todos originating from a note get a back-to-note link, including existing ones", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const { today } = await context.api("/api/daily-lists");
+
+  const created = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "来自笔记的待办", dueDate: today, assignee: "林楚",
+      sourceNoteId: "note-1", sourceText: "原笔记段落",
+      originNoteId: "note-1", originText: "原笔记段落",
+    }),
+  });
+  assert.equal(created.todo.originNoteId, "note-1");
+
+  let notes = await context.api("/api/notes");
+  let daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(daily.content.includes('data-back-note="note-1"'));
+  assert.ok(daily.content.includes("回到笔记"));
+
+  const stripped = await context.api(`/api/notes/${daily.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      content: daily.content.replace(/ <span class="todo-back-link"[\s\S]*?<\/span>/, ""),
+      format: "html",
+    }),
+  });
+  assert.ok(!stripped.note.content.includes('data-back-note="note-1"'));
+
+  await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: today, carryOver: false }),
+  });
+  notes = await context.api("/api/notes");
+  daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(daily.content.includes('data-back-note="note-1"'), "existing todo should regain back link");
+});
+
 test("past daily documents can be created and edited without carrying todos", async (t) => {
   const context = await setup();
   t.after(() => context.close());

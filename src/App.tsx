@@ -1056,6 +1056,8 @@ function App() {
     sourceNoteId: string | null = null,
     sourceText: string | null = null,
     assigneeOverride?: string,
+    originNoteId: string | null = null,
+    originText: string | null = null,
   ): Promise<TemporaryTodo | null> {
     const normalized = normalizeDueDate(dueDate);
     const finalDueDate = /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : toDateKey();
@@ -1072,6 +1074,8 @@ function App() {
           listDate: finalDueDate,
           sourceNoteId,
           sourceText,
+          originNoteId,
+          originText,
         }),
       });
       setTodos((current) => [...current, result.todo]);
@@ -1780,7 +1784,7 @@ function App() {
               online={online}
               onUpdate={updateNote}
               onEnsureDate={ensureDailyDate}
-              onCreateTextTodo={(text, noteId, date) => createDailyTodo(text, "todo", date, noteId, text, "林楚")}
+              onCreateTextTodo={(text, noteId, date) => createDailyTodo(text, "todo", date, noteId, text, "林楚", noteId, text)}
               onToggleTodo={toggleTodoCompleted}
               onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
             />
@@ -2233,6 +2237,7 @@ function DailyDocumentPage({
   const dirtyRef = useRef(false);
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
+  const [locateRequest, setLocateRequest] = useState<{ date: string; text: string } | null>(null);
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
   const markedTodos = todos.filter((todo) =>
     !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
@@ -2296,6 +2301,25 @@ function DailyDocumentPage({
       } catch {
         Quill.register(TodoCheckBlot);
       }
+      class TodoBackBlot extends Inline {
+        static blotName = "todoBack";
+        static tagName = "SPAN";
+        static create(noteId: string, text: string) {
+          const node = super.create() as HTMLElement;
+          node.setAttribute("data-back-note", noteId);
+          node.setAttribute("data-back-text", text);
+          node.classList.add("todo-back-link");
+          return node;
+        }
+        static formats(node: HTMLElement) {
+          return node.getAttribute("data-back-note") || true;
+        }
+      }
+      try {
+        if (!Quill.import("formats/todoBack")) Quill.register(TodoBackBlot);
+      } catch {
+        Quill.register(TodoBackBlot);
+      }
       const quill = new Quill(editorHostRef.current, {
         theme: "snow",
         modules: { toolbar: "#daily-quill-toolbar" },
@@ -2328,6 +2352,16 @@ function DailyDocumentPage({
     lastSavedRef.current = documentNote.content;
     dirtyRef.current = false;
   }, [documentNote?.id, documentNote?.content, quillReady]);
+
+  useEffect(() => {
+    if (!locateRequest || !quillReady) return;
+    if (selectedDate !== locateRequest.date || !documentNote) return;
+    const timer = window.setTimeout(() => {
+      scrollToNoteText(locateRequest.text);
+      setLocateRequest(null);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [locateRequest, selectedDate, documentNote?.id, documentNote?.content, quillReady]);
 
   const saveDocument = useCallback(async () => {
     const quill = quillRef.current;
@@ -2445,6 +2479,48 @@ function DailyDocumentPage({
     setMenu(null);
   }
 
+  function scrollToNoteText(text: string) {
+    const quill = quillRef.current;
+    if (!quill || !text) return;
+    const fullText = quill.getText();
+    const index = fullText.indexOf(text);
+    if (index < 0) {
+      setNotice("未找到该待办对应的笔记原文");
+      return;
+    }
+    quill.setSelection(index, text.length, "silent");
+    quill.focus();
+    const editor = quill.root;
+    const range = document.createRange();
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node: Node | null = walker.nextNode();
+    let remaining = index;
+    let startNode: Node | null = null;
+    let startOffset = 0;
+    while (node) {
+      const length = node.textContent?.length ?? 0;
+      if (remaining < length) {
+        startNode = node;
+        startOffset = remaining;
+        break;
+      }
+      remaining -= length;
+      node = walker.nextNode();
+    }
+    if (startNode) {
+      range.setStart(startNode, startOffset);
+      range.setEnd(startNode, Math.min(startOffset + text.length, startNode.textContent?.length ?? startOffset));
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    const selectionElement = editor.querySelector(".ql-editor") ?? editor;
+    const rect = range.getBoundingClientRect();
+    if (rect.top >= 0 && rect.bottom <= window.innerHeight) return;
+    const scrollContainer = selectionElement.closest(".daily-document-panel") ?? selectionElement;
+    scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
   function updateTodoVisual(id: string, completed: boolean) {
     const root = quillRef.current?.root;
     if (!root) return;
@@ -2458,6 +2534,23 @@ function DailyDocumentPage({
 
   function handleEditorClick(event: ReactMouseEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
+    const backLink = target.closest("[data-back-note]") as HTMLElement | null;
+    if (backLink) {
+      event.preventDefault();
+      event.stopPropagation();
+      const noteId = backLink.getAttribute("data-back-note");
+      const text = backLink.getAttribute("data-back-text") ?? "";
+      const sourceNote = notes.find((item) => item.id === noteId);
+      const targetDate = sourceNote?.listDate;
+      if (!targetDate) {
+        setNotice("来源笔记已不存在");
+        return;
+      }
+      setLocateRequest({ date: targetDate, text });
+      if (targetDate !== selectedDate) void selectDate(targetDate);
+      else window.setTimeout(() => scrollToNoteText(text), 0);
+      return;
+    }
     const checkbox = target.closest("[data-todo-check]") as HTMLElement | null;
     if (checkbox) {
       event.preventDefault();
