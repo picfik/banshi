@@ -329,6 +329,12 @@ function App() {
       }
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
       if (!range) return;
+      const anchorNode = range.commonAncestorContainer;
+      const anchorElement = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+      if (anchorElement?.closest(".daily-quill-editor")) {
+        setSelectionMenu(null);
+        return;
+      }
       const rect = range.getBoundingClientRect();
       setSelectionMenu({
         text: text.slice(0, 160),
@@ -966,7 +972,7 @@ function App() {
         body: jsonBody({
           title: text,
           dueDate,
-          assignee: config?.username ?? "待分配",
+          assignee: "林楚",
         }),
       });
       setTodos((current) => [...current, result.todo]);
@@ -2408,6 +2414,18 @@ function DailyDocumentPage({
       return;
     }
     await onEnsureDate(selectedDate);
+    try {
+      const latest = await api<{ notes: Note[] }>("/api/notes");
+      const fresh = latest.notes.find((item) => item.isDailyDocument && item.listDate === selectedDate);
+      if (fresh && quillRef.current) {
+        quillRef.current.root.innerHTML = sanitizeRichText(fresh.content);
+        lastLoadedIdRef.current = fresh.id;
+        lastSavedRef.current = fresh.content;
+        dirtyRef.current = false;
+      }
+    } catch {
+      // 文档已从服务端回填；此处失败不影响待办创建结果
+    }
     setNotice("已移到待办区域并标记");
     setMenu(null);
   }
