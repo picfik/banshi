@@ -221,9 +221,28 @@ function stripRichText(html: string): string {
     .trim();
 }
 
-function backToNoteLink(todo: TemporaryTodo): string {
-  if (!todo.originNoteId) return "";
-  return ` <span class="todo-back-link" data-back-note="${escapeHtml(todo.originNoteId)}" data-back-text="${escapeHtml(todo.originText ?? todo.title)}">回到笔记</span>`;
+function backToNoteLink(todo: TemporaryTodo, fallbackNoteId: string, fallbackText: string): string {
+  const originNoteId = todo.originNoteId ?? fallbackNoteId;
+  const originText = todo.originText ?? fallbackText;
+  if (!originNoteId) return "";
+  return ` <span class="todo-back-link" data-back-note="${escapeHtml(originNoteId)}" data-back-text="${escapeHtml(originText)}">回到笔记</span>`;
+}
+
+function ensureTodoBackLink(content: string, todo: TemporaryTodo, note: Note, text: string): string {
+  const marker = `data-todo-id="${todo.id}"`;
+  const markerIndex = content.indexOf(marker);
+  if (markerIndex < 0) return content;
+  const blockStart = content.lastIndexOf("<p", markerIndex);
+  const blockEnd = content.indexOf("</p>", markerIndex);
+  if (blockStart < 0 || blockEnd < 0) return content;
+  const block = content.slice(blockStart, blockEnd + 4);
+  if (block.includes("data-back-note=")) return content;
+  const updatedBlock = block.replace(
+    /(<span class="todo-mark[^"]*"[^>]*>[\s\S]*?<\/span>)/,
+    `$1${backToNoteLink(todo, note.id, text)}`
+  );
+  if (updatedBlock === block) return content;
+  return `${content.slice(0, blockStart)}${updatedBlock}${content.slice(blockEnd + 4)}`;
 }
 
 function removeSourceTextParagraphs(content: string, sourceText: string): string {
@@ -274,7 +293,7 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         : "";
       const noteIndex = note.content.indexOf(NOTE_SECTION_TITLE);
       const insertAt = noteIndex >= 0 ? noteIndex : note.content.length;
-      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}${backToNoteLink(todo)}</p>`;
+      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}${backToNoteLink(todo, note.id, text)}</p>`;
       note.content = `${note.content.slice(0, insertAt)}${todoBlock}${note.content.slice(insertAt)}`;
       changed = true;
     } else {
@@ -298,15 +317,12 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         note.content = note.content.replace(doneMarker, activeMarker);
         changed = true;
       }
-      if (todo.originNoteId) {
-        const backClass = `data-back-note="${escapeHtml(todo.originNoteId)}"`;
-        if (!note.content.includes(backClass)) {
-          const activeSpan = `<span class="todo-mark" ${marker}>`;
-          const doneSpan = `<span class="todo-mark todo-done" ${marker}>`;
-          const targetSpan = note.content.includes(doneSpan) ? doneSpan : activeSpan;
-          note.content = note.content.replace(targetSpan, `${targetSpan}${backToNoteLink(todo)}`);
-          changed = true;
-        }
+    }
+    if (todo.originNoteId || todo.sourceText) {
+      const linked = ensureTodoBackLink(note.content, todo, note, text);
+      if (linked !== note.content) {
+        note.content = linked;
+        changed = true;
       }
     }
     if (todo.sourceText) {

@@ -2357,21 +2357,15 @@ function DailyDocumentPage({
     };
   }, []);
 
-  function applyQuillHtml(quill: QuillInstance, html: string): string {
-    const clean = sanitizeRichText(html);
-    quill.setContents(quill.clipboard.convert({ html: clean }), "silent");
-    return clean;
-  }
-
   useEffect(() => {
     const quill = quillRef.current;
     if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
     const switchedDocument = lastLoadedIdRef.current !== documentNote.id;
     if (!switchedDocument && documentNote.content === lastSavedRef.current) return;
     if (!switchedDocument && quill.root.contains(document.activeElement)) return;
-    const clean = applyQuillHtml(quill, documentNote.content);
+    quill.root.innerHTML = sanitizeRichText(documentNote.content);
     lastLoadedIdRef.current = documentNote.id;
-    lastSavedRef.current = clean;
+    lastSavedRef.current = documentNote.content;
     dirtyRef.current = false;
   }, [documentNote?.id, documentNote?.content, quillReady]);
 
@@ -2474,9 +2468,9 @@ function DailyDocumentPage({
       const latest = await api<{ notes: Note[] }>("/api/notes");
       const fresh = latest.notes.find((item) => item.isDailyDocument && item.listDate === selectedDate);
       if (fresh && quillRef.current) {
-        const clean = applyQuillHtml(quillRef.current, fresh.content);
+        quillRef.current.root.innerHTML = sanitizeRichText(fresh.content);
         lastLoadedIdRef.current = fresh.id;
-        lastSavedRef.current = clean;
+        lastSavedRef.current = fresh.content;
         dirtyRef.current = false;
       }
     } catch {
