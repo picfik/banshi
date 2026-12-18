@@ -637,6 +637,7 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .todo-check-button.checked { border-color: #2f6b45; background: #e7f4ec; color: #2f6b45; }
 .todo-text-button { flex: 0 1 auto; padding: 1px 3px; border: 0; border-bottom: 2px solid #d9a441; border-radius: 3px; background: #fff4d8; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .daily-todo-row.done .todo-text-button { color: #87938c; text-decoration: line-through; opacity: .7; }
+.daily-todo-region .todo-created-date { flex: 0 0 auto; color: #87938c; font-size: 11px; }
 .daily-todo-region .todo-back-link { flex: 0 0 auto; padding: 1px 6px; border: 0; border-radius: 4px; background: #e7f0ff; color: #2a5aa8; font-size: 12px; cursor: pointer; }
 .daily-todo-region .todo-back-link:hover { background: #d5e4ff; text-decoration: underline; }
 .daily-quill-editor { min-height: 520px; font: inherit; font-size: 15px; line-height: 1.8; }

@@ -2268,6 +2268,8 @@ function DailyDocumentPage({
   const suppressSelectionMenuRef = useRef(false);
   const notesRef = useRef(notes);
   notesRef.current = notes;
+  const selectedDateRef = useRef(selectedDate);
+  selectedDateRef.current = selectedDate;
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
   const todoHtmlRef = useRef(TODO_SECTION_TITLE);
@@ -2350,9 +2352,10 @@ function DailyDocumentPage({
     const timer = window.setInterval(() => {
       attempts += 1;
       const quill = quillRef.current;
+      const switched = selectedDateRef.current === targetDate;
       const loaded = notesRef.current.find((item) => item.id === lastLoadedIdRef.current);
-      const ready = Boolean(quill && loaded && loaded.isDailyDocument && loaded.listDate === targetDate);
-      const found = ready ? findNoteTextRange(targetText) : null;
+      const dateReady = Boolean(loaded && loaded.isDailyDocument && loaded.listDate === targetDate);
+      const found = quill && switched && dateReady ? findNoteTextRange(targetText) : null;
       if (found) {
         revealNoteText(found, targetText.length);
         setNotice("已定位到来源笔记原文");
@@ -2360,8 +2363,15 @@ function DailyDocumentPage({
         window.clearInterval(timer);
         return;
       }
-      if (attempts >= 60) {
-        setNotice("未找到该待办对应的笔记原文");
+      if (attempts >= 80) {
+        if (switched && dateReady) {
+          const editor = quill?.root;
+          const noteTitle = editor?.querySelector("p strong");
+          if (noteTitle) noteTitle.scrollIntoView({ block: "start", behavior: "smooth" });
+          setNotice(`已跳到 ${targetDate} 的笔记，但未找到该待办对应的原文段落`);
+        } else {
+          setNotice(`未能打开 ${targetDate} 的笔记文档`);
+        }
         setLocateRequest(null);
         window.clearInterval(timer);
       }
@@ -2551,6 +2561,7 @@ function DailyDocumentPage({
                     onClick={() => toggleTodo(todo)}
                   >{todo.isCompleted ? "☑" : "☐"}</button>
                   <button type="button" className="todo-text-button" onClick={() => onEditTodo(todo)}>{text}</button>
+                  <span className="todo-created-date" title="创建日期">创建 {todo.createdAt?.slice(0, 10) ?? "—"}</span>
                   {canJump && (
                     <button type="button" className="todo-back-link" onClick={() => jumpToNote(todo)}>回到笔记</button>
                   )}
