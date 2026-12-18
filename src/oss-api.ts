@@ -948,7 +948,8 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
   if (method === "POST" && segments.join("/") === "api/daily-lists/ensure") {
     const requested = body.date === undefined ? localDateKey() : body.date;
     if (!isValidDateKey(requested)) error(400, "INVALID_DAILY_DATE", "清单日期无效");
-    const prepared = prepareDailyLists(currentData(), requested, true);
+    const carryOver = body.carryOver !== false;
+    const prepared = prepareDailyLists(currentData(), requested, carryOver);
     return {
       date: requested,
       list: prepared.list,

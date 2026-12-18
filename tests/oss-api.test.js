@@ -533,6 +533,39 @@ test("carrying unfinished todos to today is idempotent", async (t) => {
   assert.equal(after.listDate, target);
 });
 
+test("past daily documents can be created and edited without carrying todos", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const pastDate = "2024-03-05";
+  context.objects.set("test/data/cases.json", new Blob([JSON.stringify({
+    version: 1,
+    cases: [],
+    audit: [],
+    notes: [],
+    todos: [],
+  })], { type: "application/json" }));
+
+  const ensured = await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: pastDate, carryOver: false }),
+  });
+  assert.equal(ensured.carried, 0);
+  assert.equal(ensured.date, pastDate);
+  assert.ok(ensured.lists.some((list) => list.date === pastDate));
+
+  const notes = await context.api("/api/notes");
+  const daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === pastDate);
+  assert.ok(daily);
+  assert.ok(daily.content.includes("待办区域"));
+
+  const updated = await context.api(`/api/notes/${daily.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ content: `${daily.content}<p>补记的历史内容</p>`, format: "html" }),
+  });
+  assert.ok(updated.note.content.includes("补记的历史内容"));
+  assert.equal(updated.note.listDate, pastDate);
+});
+
 test("new notes and todos are bound to today's daily list", async (t) => {
   const context = await setup();
   t.after(() => context.close());

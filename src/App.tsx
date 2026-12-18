@@ -1082,7 +1082,7 @@ function App() {
   async function ensureDailyDate(date: string) {
     const result = await api<{ today: string }>("/api/daily-lists/ensure", {
       method: "POST",
-      body: jsonBody({ date }),
+      body: jsonBody({ date, carryOver: false }),
     });
     setToday(result.today || toDateKey());
     await loadWorkspace();
@@ -1774,7 +1774,7 @@ function App() {
               online={online}
               onUpdate={updateNote}
               onEnsureDate={ensureDailyDate}
-              onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text, "林楚")}
+              onCreateTextTodo={(text, noteId, date) => createDailyTodo(text, "todo", date, noteId, text, "林楚")}
               onToggleTodo={toggleTodoCompleted}
               onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
             />
@@ -2212,7 +2212,7 @@ function DailyDocumentPage({
   online: boolean;
   onUpdate: (note: Note, title: string, content: string, caseId: string | null) => Promise<boolean>;
   onEnsureDate: (date: string) => Promise<void>;
-  onCreateTextTodo: (text: string, noteId: string) => Promise<TemporaryTodo | null>;
+  onCreateTextTodo: (text: string, noteId: string, date: string) => Promise<TemporaryTodo | null>;
   onToggleTodo: (todo: TemporaryTodo) => void;
   onEditTodo: (todo: TemporaryTodo) => void;
 }) {
@@ -2401,7 +2401,7 @@ function DailyDocumentPage({
     dirtyRef.current = true;
     setDirtyTick((value) => value + 1);
     await saveDocument();
-    const todo = await onCreateTextTodo(text, documentNote.id);
+    const todo = await onCreateTextTodo(text, documentNote.id, selectedDate);
     if (!todo) {
       setNotice("加为待办失败");
       setMenu(null);
