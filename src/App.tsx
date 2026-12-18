@@ -261,15 +261,17 @@ function App() {
         body: jsonBody({}),
       });
       setToday(ensured.today || toDateKey());
-      const cfg = await api<ConfigResponse>("/api/config");
+      const [cfg, todoResult, libraryResult, noteResult, chatResult] = await Promise.all([
+        api<ConfigResponse>("/api/config"),
+        api<{ todos: TemporaryTodo[] }>("/api/todos"),
+        api<{ files: LibraryFile[] }>("/api/library"),
+        api<{ notes: Note[] }>("/api/notes"),
+        api<{ messages: ChatTurn[] }>("/api/ai/chat"),
+      ]);
       setConfig(cfg);
-      const todoResult = await api<{ todos: TemporaryTodo[] }>("/api/todos");
       setTodos(todoResult.todos);
-      const libraryResult = await api<{ files: LibraryFile[] }>("/api/library");
       setLibraryFiles(libraryResult.files);
-      const noteResult = await api<{ notes: Note[] }>("/api/notes");
       setNotes(noteResult.notes);
-      const chatResult = await api<{ messages: ChatTurn[] }>("/api/ai/chat");
       setChatMessages(chatResult.messages);
       await refreshCases(selectedIdRef.current);
       setError("");

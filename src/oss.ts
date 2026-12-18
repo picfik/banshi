@@ -1,6 +1,38 @@
 import type OSS from "ali-oss";
 
+type OssClientClass = new (options: {
+  accessKeyId: string;
+  accessKeySecret: string;
+  bucket: string;
+  region: string;
+  secure: boolean;
+}) => OSS;
+type OssModule = { default: OssClientClass };
+
 let clientPromise: Promise<OSS> | null = null;
+let modulePromise: Promise<OssModule> | null = null;
+
+export function preloadOssSdk(): void {
+  if (!modulePromise) {
+    modulePromise = import("ali-oss") as unknown as Promise<OssModule>;
+    modulePromise.catch(() => {});
+  }
+}
+
+async function loadOssModule(): Promise<OssModule> {
+  preloadOssSdk();
+  const pending = modulePromise;
+  if (!pending) throw new Error("OSS 模块加载失败");
+  try {
+    return await pending;
+  } catch {
+    modulePromise = null;
+    preloadOssSdk();
+    const retried = modulePromise;
+    if (!retried) throw new Error("OSS 模块加载失败");
+    return await retried;
+  }
+}
 
 export async function getOssClient(): Promise<OSS> {
   if (clientPromise) return clientPromise;
@@ -14,13 +46,16 @@ export async function getOssClient(): Promise<OSS> {
   if (missing.length) {
     throw new Error(`OSS 配置缺失：${missing.join(", ")}`);
   }
-  clientPromise = import("ali-oss").then(({ default: OSSClient }) => new OSSClient({
+  clientPromise = loadOssModule().then(({ default: OSSClient }) => new OSSClient({
     accessKeyId: VITE_OSS_AK,
     accessKeySecret: VITE_OSS_SK,
     bucket: VITE_OSS_BUCKET,
     region: VITE_OSS_REGION,
     secure: true,
-  }));
+  })).catch((reason) => {
+    clientPromise = null;
+    throw reason;
+  });
   return clientPromise;
 }
 
