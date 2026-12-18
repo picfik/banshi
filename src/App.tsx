@@ -3,6 +3,7 @@ import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from "reac
 import { ApiError, api, getAttachmentUrl, jsonBody } from "./api";
 import { aiProviders, getDefaultAiPreferences, type AiPreferences, type ChatTurn } from "./ai-presets";
 import { plainToRichText, richTextToPlain, sanitizeRichText } from "./rich-text";
+import { loadQuill } from "./quill-loader";
 import type { Attachment, CaseRecord, HandlingPath, LibraryFile, Note, ProcurementMode, ProcurementStep, Stage, Step, SyncStatus, TemporaryTodo } from "./types";
 import {
   getInlinePreviewContentType,
@@ -165,6 +166,7 @@ function App() {
 
   const [today, setToday] = useState(() => toDateKey());
   const [notebookPage, setNotebookPage] = useState(() => notebookLaunch !== null);
+  const notebookPageRef = useRef(notebookLaunch !== null);
   const [libraryNotice, setLibraryNotice] = useState("");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
   const [auditChecklistOpen, setAuditChecklistOpen] = useState(false);
@@ -229,6 +231,10 @@ function App() {
     else sessionStorage.removeItem("banshi-selected-case");
   }, [selectedId]);
 
+  useEffect(() => {
+    notebookPageRef.current = notebookPage;
+  }, [notebookPage]);
+
   const refreshCases = useCallback(async (caseId: string | null) => {
     const result = await api<CasesResponse>("/api/cases");
     setCases(result.cases);
@@ -261,20 +267,30 @@ function App() {
         body: jsonBody({}),
       });
       setToday(ensured.today || toDateKey());
-      const [cfg, todoResult, libraryResult, noteResult, chatResult] = await Promise.all([
+      const [cfg, todoResult, noteResult] = await Promise.all([
         api<ConfigResponse>("/api/config"),
         api<{ todos: TemporaryTodo[] }>("/api/todos"),
-        api<{ files: LibraryFile[] }>("/api/library"),
         api<{ notes: Note[] }>("/api/notes"),
-        api<{ messages: ChatTurn[] }>("/api/ai/chat"),
       ]);
       setConfig(cfg);
       setTodos(todoResult.todos);
-      setLibraryFiles(libraryResult.files);
       setNotes(noteResult.notes);
-      setChatMessages(chatResult.messages);
-      await refreshCases(selectedIdRef.current);
       setError("");
+
+      const loadSecondary = async () => {
+        const [libraryResult, chatResult] = await Promise.all([
+          api<{ files: LibraryFile[] }>("/api/library"),
+          api<{ messages: ChatTurn[] }>("/api/ai/chat"),
+        ]);
+        setLibraryFiles(libraryResult.files);
+        setChatMessages(chatResult.messages);
+        await refreshCases(selectedIdRef.current);
+      };
+      if (notebookPageRef.current) {
+        void loadSecondary().catch(handleError);
+      } else {
+        await loadSecondary();
+      }
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -2244,7 +2260,7 @@ function DailyDocumentPage({
 
   useEffect(() => {
     let disposed = false;
-    void Promise.all([import("quill"), import("quill/dist/quill.snow.css")]).then(([module]) => {
+    void loadQuill().then(([module]) => {
       if (disposed || !editorHostRef.current) return;
       const Quill = module.default;
       const Inline = Quill.import("blots/inline") as any;
