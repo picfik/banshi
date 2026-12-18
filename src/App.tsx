@@ -248,6 +248,11 @@ function App() {
     }
   }, []);
 
+  const refreshNotes = useCallback(async () => {
+    const result = await api<{ notes: Note[] }>("/api/notes");
+    setNotes(result.notes);
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
@@ -963,6 +968,7 @@ function App() {
         }),
       });
       setTodos((current) => [...current, result.todo]);
+      await refreshNotes();
       setSelectionMenu(null);
       window.getSelection()?.removeAllRanges();
     } catch (reason) {
@@ -1001,6 +1007,7 @@ function App() {
           ? current.map((todo) => todo.id === todoEditing.id ? savedTodo : todo)
           : [...current, savedTodo]),
       ]);
+      await refreshNotes();
       setTodoEditing(null);
       setTodoOpen(false);
     } catch (reason) {
@@ -1059,6 +1066,7 @@ function App() {
         }),
       });
       setTodos((current) => [...current, result.todo]);
+      await refreshNotes();
       return result.todo;
     } catch (reason) {
       handleError(reason);
@@ -1123,6 +1131,7 @@ function App() {
         ...(result.nextTodo ? [result.nextTodo] : []),
         ...current.map((item) => item.id === todo.id ? result.todo : item),
       ]);
+      await refreshNotes();
     } catch (reason) {
       handleError(reason);
     } finally {
@@ -1207,6 +1216,7 @@ function App() {
     try {
       await api(`/api/todos/${todo.id}`, { method: "DELETE" });
       setTodos((current) => current.filter((item) => item.id !== todo.id));
+      await refreshNotes();
     } catch (reason) {
       handleError(reason);
     } finally {

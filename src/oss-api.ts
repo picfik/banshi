@@ -1061,8 +1061,10 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       sourceText: typeof body.sourceText === "string" ? body.sourceText.slice(0, 2000) : null,
     };
     const dailyListsBefore = structuredClone(currentData().dailyLists);
+    const notesBefore = structuredClone(currentData().notes);
     prepareDailyLists(currentData(), listDate, false);
     currentData().todos.push(todo);
+    syncDailyDocument(currentData(), listDate);
     const auditLength = currentData().audit.length;
     addAudit("todo_created", null, { todoId: todo.id, title, dueDate, assignee, listDate, entryKind, repeat });
     try {
@@ -1071,6 +1073,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       currentData().todos = currentData().todos.filter((item) => item.id !== todo.id);
       currentData().audit.length = auditLength;
       currentData().dailyLists = dailyListsBefore;
+      currentData().notes = notesBefore;
       throw reason;
     }
   }
@@ -1096,6 +1099,7 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       updatedAt: new Date().toISOString(),
     });
     let nextTodo: TemporaryTodo | null = null;
+    const notesBefore = structuredClone(currentData().notes);
     const nextDateValue = becomingCompleted ? nextRepeatDate(dueDate, repeat) : null;
     if (nextDateValue) {
       nextTodo = {
@@ -1114,6 +1118,8 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       prepareDailyLists(currentData(), nextDateValue, false);
       currentData().todos.push(nextTodo);
     }
+    syncDailyDocument(currentData(), todo.listDate ?? localDateKey());
+    if (nextTodo) syncDailyDocument(currentData(), nextDateValue!);
     const auditLength = currentData().audit.length;
     addAudit("todo_updated", null, { todoId: todo.id, title, dueDate, assignee, repeat });
     if (nextTodo) addAudit("todo_repeat_created", null, { todoId: nextTodo.id, title, dueDate: nextDateValue, from: todo.id });
@@ -1124,16 +1130,31 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       if (index >= 0) currentData().todos[index] = previous;
       if (nextTodo) currentData().todos = currentData().todos.filter((item) => item.id !== nextTodo!.id);
       currentData().audit.length = auditLength;
+      currentData().notes = notesBefore;
       throw reason;
     }
   }
   if (segments.length === 3 && segments[0] === "api" && segments[1] === "todos" && method === "DELETE") {
     const todo = currentData().todos.find((item) => item.id === segments[2]);
     if (!todo) error(404, "TODO_NOT_FOUND", "未找到该临时待办");
+    const notesBefore = structuredClone(currentData().notes);
+    const todosBefore = currentData().todos;
     currentData().todos = currentData().todos.filter((item) => item.id !== todo.id);
+    for (const note of currentData().notes) {
+      note.content = note.content.replace(/<(p|li|div|blockquote)\b[^>]*>[\s\S]*?<\/\1>/gi, (block) =>
+        block.includes(`data-todo-id="${todo.id}"`) || block.includes(`data-todo-check="${todo.id}"`) ? "" : block,
+      );
+    }
+    const auditLength = currentData().audit.length;
     addAudit("todo_deleted", null, { todoId: todo.id, title: todo.title });
-    await save();
-    return { ok: true };
+    try {
+      return { ok: true, sync: await save() };
+    } catch (reason) {
+      currentData().todos = todosBefore;
+      currentData().notes = notesBefore;
+      currentData().audit.length = auditLength;
+      throw reason;
+    }
   }
   if (method === "GET" && segments.join("/") === "api/ai/chat") {
     return { messages: [...currentData().aiChat] };

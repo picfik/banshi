@@ -551,6 +551,12 @@ test("new notes and todos are bound to today's daily list", async (t) => {
   assert.equal(todo.todo.entryKind, "reminder");
   const result = await context.api("/api/daily-lists");
   assert.ok(result.lists.some((list) => list.date === today));
+  const notes = await context.api("/api/notes");
+  const daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(daily);
+  assert.ok(daily.content.includes("今日提醒"));
+  assert.ok(daily.content.indexOf("待办区域") < daily.content.indexOf("今日提醒"));
+  assert.ok(daily.content.indexOf("今日提醒") < daily.content.indexOf("笔记区域"));
 });
 
 test("rich text notes and todos are searchable as plain text", async (t) => {
