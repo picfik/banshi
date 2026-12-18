@@ -2262,6 +2262,8 @@ function DailyDocumentPage({
   const dirtyRef = useRef(false);
   const suppressTextChangeRef = useRef(false);
   const suppressSelectionMenuRef = useRef(false);
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
   const todoHtmlRef = useRef(TODO_SECTION_TITLE);
@@ -2338,19 +2340,30 @@ function DailyDocumentPage({
 
   useEffect(() => {
     if (!locateRequest || !quillReady) return;
-    if (selectedDate !== locateRequest.date || !documentNote) return;
-    if (documentNote.listDate !== locateRequest.date) return;
-    if (lastLoadedIdRef.current !== documentNote.id) return;
-    const timer = window.setTimeout(() => {
-      const found = findNoteTextRange(locateRequest.text);
+    const targetDate = locateRequest.date;
+    const targetText = locateRequest.text;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      const quill = quillRef.current;
+      const loaded = notesRef.current.find((item) => item.id === lastLoadedIdRef.current);
+      const ready = Boolean(quill && loaded && loaded.isDailyDocument && loaded.listDate === targetDate);
+      const found = ready ? findNoteTextRange(targetText) : null;
       if (found) {
-        revealNoteText(found, locateRequest.text.length);
+        revealNoteText(found, targetText.length);
         setNotice("已定位到来源笔记原文");
         setLocateRequest(null);
+        window.clearInterval(timer);
+        return;
       }
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [locateRequest, selectedDate, documentNote?.id, documentNote?.content, quillReady]);
+      if (attempts >= 60) {
+        setNotice("未找到该待办对应的笔记原文");
+        setLocateRequest(null);
+        window.clearInterval(timer);
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [locateRequest, quillReady]);
 
   const saveDocument = useCallback(async () => {
     const quill = quillRef.current;
@@ -2384,6 +2397,7 @@ function DailyDocumentPage({
     if (!date || date === selectedDate) return;
     if (dirtyRef.current && !window.confirm("当前文档有未保存的修改，确定切换日期吗？")) return;
     setMenu(null);
+    dirtyRef.current = false;
     setSelectedDate(date);
     setNotice("正在生成当日文档…");
     try {
