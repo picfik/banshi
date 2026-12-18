@@ -625,6 +625,17 @@ textarea::placeholder, input::placeholder { color: #b3bdb5; }
 .daily-quill-toolbar button:hover { background: #edf4ee; }
 .daily-quill-toolbar button.ql-active { border-color: #6f9f7d; color: #2f6b45; }
 .daily-quill-hint { margin-left: auto; color: #87938c; font-size: 12px; }
+.daily-todo-region { padding: 14px 22px; border-bottom: 1px solid #edf1ec; background: #fbfdfb; }
+.daily-todo-region > p { margin: 0 0 8px; padding: 0 0 6px; border-bottom: 2px solid #d9a441; display: inline-block; color: #2f5e42; }
+.daily-todo-list { display: flex; flex-direction: column; gap: 4px; }
+.daily-todo-empty { margin: 4px 0; color: #87938c; font-size: 13px; }
+.daily-todo-row { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 30px; }
+.todo-check-button { flex: 0 0 auto; min-width: 22px; height: 22px; border: 1px solid #5c8066; border-radius: 3px; background: #fff; color: #365e43; line-height: 1; cursor: pointer; }
+.todo-check-button.checked { border-color: #2f6b45; background: #e7f4ec; color: #2f6b45; }
+.todo-text-button { flex: 0 1 auto; padding: 1px 3px; border: 0; border-bottom: 2px solid #d9a441; border-radius: 3px; background: #fff4d8; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.daily-todo-row.done .todo-text-button { color: #87938c; text-decoration: line-through; opacity: .7; }
+.daily-todo-region .todo-back-link { flex: 0 0 auto; padding: 1px 6px; border: 0; border-radius: 4px; background: #e7f0ff; color: #2a5aa8; font-size: 12px; cursor: pointer; }
+.daily-todo-region .todo-back-link:hover { background: #d5e4ff; text-decoration: underline; }
 .daily-quill-editor { min-height: 520px; font: inherit; font-size: 15px; line-height: 1.8; }
 .daily-quill-editor .ql-container { border: 0; font: inherit; }
 .daily-quill-editor .ql-editor { min-height: 520px; padding: 20px 22px; font: inherit; line-height: 1.8; }

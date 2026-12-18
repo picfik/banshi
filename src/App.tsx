@@ -2206,15 +2206,24 @@ function App() {
 
 type QuillInstance = import("quill").default;
 
+const TODO_SECTION_TITLE = "<p><strong>待办区域</strong></p>";
+const NOTE_SECTION_TITLE = "<p><strong>笔记区域</strong></p>";
+
+function splitDailyContent(content: string): { todoHtml: string; noteHtml: string } {
+  const noteIndex = content.indexOf(NOTE_SECTION_TITLE);
+  if (noteIndex < 0) return { todoHtml: content, noteHtml: NOTE_SECTION_TITLE };
+  return { todoHtml: content.slice(0, noteIndex), noteHtml: content.slice(noteIndex) };
+}
+
+function buildDailyContent(todoHtml: string, noteHtml: string): string {
+  const normalizedNote = noteHtml.includes(NOTE_SECTION_TITLE) ? noteHtml : `${NOTE_SECTION_TITLE}${noteHtml}`;
+  return `${todoHtml}${normalizedNote}`;
+}
+
 type DailyMenu = {
   x: number;
   y: number;
-  index: number;
-  length: number;
   text: string;
-  todoId: string | null;
-  todo: TemporaryTodo | null;
-  done: boolean;
 };
 
 function DailyDocumentPage({
@@ -2254,89 +2263,19 @@ function DailyDocumentPage({
   const suppressTextChangeRef = useRef(false);
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
+  const todoHtmlRef = useRef(TODO_SECTION_TITLE);
   const [locateRequest, setLocateRequest] = useState<{ date: string; text: string } | null>(null);
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
   const markedTodos = todos.filter((todo) =>
     !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
+  const dayTodos = todos.filter((todo) =>
+    todo.listDate === selectedDate || todo.sourceNoteId === documentNote?.id || todo.originNoteId === documentNote?.id);
 
   useEffect(() => {
     let disposed = false;
     void loadQuill().then(([module]) => {
       if (disposed || !editorHostRef.current) return;
       const Quill = module.default;
-      const Inline = Quill.import("blots/inline") as any;
-      class TodoBlot extends Inline {
-        static blotName = "todo";
-        static tagName = "SPAN";
-        static create(id: string) {
-          const node = super.create() as HTMLElement;
-          node.setAttribute("data-todo-id", id);
-          node.classList.add("todo-mark");
-          return node;
-        }
-        static formats(node: HTMLElement) {
-          return node.getAttribute("data-todo-id") || true;
-        }
-      }
-      class TodoDoneBlot extends Inline {
-        static blotName = "todoDone";
-        static tagName = "SPAN";
-        static create() {
-          const node = super.create() as HTMLElement;
-          node.classList.add("todo-done");
-          return node;
-        }
-        static formats() {
-          return true;
-        }
-      }
-      class TodoCheckBlot extends Inline {
-        static blotName = "todoCheck";
-        static tagName = "SPAN";
-        static create(id: string) {
-          const node = super.create() as HTMLElement;
-          node.setAttribute("data-todo-check", id);
-          node.classList.add("todo-checkbox");
-          return node;
-        }
-        static formats(node: HTMLElement) {
-          return node.getAttribute("data-todo-check") || true;
-        }
-      }
-      try {
-        if (!Quill.import("formats/todo")) Quill.register(TodoBlot);
-      } catch {
-        Quill.register(TodoBlot);
-      }
-      try {
-        if (!Quill.import("formats/todoDone")) Quill.register(TodoDoneBlot);
-      } catch {
-        Quill.register(TodoDoneBlot);
-      }
-      try {
-        if (!Quill.import("formats/todoCheck")) Quill.register(TodoCheckBlot);
-      } catch {
-        Quill.register(TodoCheckBlot);
-      }
-      class TodoBackBlot extends Inline {
-        static blotName = "todoBack";
-        static tagName = "SPAN";
-        static create(noteId: string, text: string) {
-          const node = super.create() as HTMLElement;
-          node.setAttribute("data-back-note", noteId);
-          node.setAttribute("data-back-text", text);
-          node.classList.add("todo-back-link");
-          return node;
-        }
-        static formats(node: HTMLElement) {
-          return node.getAttribute("data-back-note") || true;
-        }
-      }
-      try {
-        if (!Quill.import("formats/todoBack")) Quill.register(TodoBackBlot);
-      } catch {
-        Quill.register(TodoBackBlot);
-      }
       const quill = new Quill(editorHostRef.current, {
         theme: "snow",
         modules: { toolbar: "#daily-quill-toolbar" },
@@ -2359,14 +2298,19 @@ function DailyDocumentPage({
     };
   }, []);
 
-  function applyEditorHtml(html: string, noteId: string) {
+  function applyEditorHtml(content: string, noteId: string) {
     const quill = quillRef.current;
     if (!quill) return;
+    const { todoHtml, noteHtml } = splitDailyContent(content);
+    todoHtmlRef.current = todoHtml;
+    const bodyHtml = noteHtml.startsWith(NOTE_SECTION_TITLE)
+      ? noteHtml.slice(NOTE_SECTION_TITLE.length)
+      : noteHtml;
     suppressTextChangeRef.current = true;
-    quill.root.innerHTML = sanitizeRichText(html);
+    quill.root.innerHTML = sanitizeRichText(bodyHtml);
     window.setTimeout(() => { suppressTextChangeRef.current = false; }, 0);
     lastLoadedIdRef.current = noteId;
-    lastSavedRef.current = html;
+    lastSavedRef.current = bodyHtml;
     dirtyRef.current = false;
   }
 
@@ -2374,7 +2318,7 @@ function DailyDocumentPage({
     const quill = quillRef.current;
     if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
     const switchedDocument = lastLoadedIdRef.current !== documentNote.id;
-    if (!switchedDocument && documentNote.content === lastSavedRef.current) return;
+    if (!switchedDocument && documentNote.content === buildDailyContent(todoHtmlRef.current, lastSavedRef.current)) return;
     applyEditorHtml(documentNote.content, documentNote.id);
   }, [documentNote?.id, documentNote?.content, quillReady]);
 
@@ -2391,16 +2335,17 @@ function DailyDocumentPage({
   const saveDocument = useCallback(async () => {
     const quill = quillRef.current;
     if (!quill || !documentNote || !dirtyRef.current || busy) return;
-    const html = sanitizeRichText(quill.root.innerHTML);
-    if (html === lastSavedRef.current) {
+    const noteHtml = sanitizeRichText(quill.root.innerHTML);
+    if (noteHtml === lastSavedRef.current) {
       dirtyRef.current = false;
       return;
     }
-    lastSavedRef.current = html;
+    lastSavedRef.current = noteHtml;
+    const html = buildDailyContent(todoHtmlRef.current, noteHtml);
     setNotice("正在自动保存…");
     const ok = await onUpdate(documentNote, selectedDate, html, null);
-    const currentHtml = quillRef.current ? sanitizeRichText(quillRef.current.root.innerHTML) : html;
-    if (currentHtml !== html) {
+    const currentHtml = quillRef.current ? sanitizeRichText(quillRef.current.root.innerHTML) : noteHtml;
+    if (currentHtml !== noteHtml) {
       dirtyRef.current = true;
       setDirtyTick((value) => value + 1);
     } else {
@@ -2435,18 +2380,10 @@ function DailyDocumentPage({
     const range = quill.getSelection();
     if (!range || range.length === 0) return;
     event.preventDefault();
-    const format = quill.getFormat(range);
-    const todoId = typeof format.todo === "string" ? format.todo : null;
-    const todo = todos.find((item) => item.id === todoId) ?? null;
     setMenu({
       x: Math.min(event.clientX, window.innerWidth - 190),
       y: Math.min(event.clientY, window.innerHeight - 110),
-      index: range.index,
-      length: range.length,
       text: quill.getText(range.index, range.length).trim(),
-      todoId,
-      todo,
-      done: Boolean(format.todoDone),
     });
   }
 
@@ -2480,97 +2417,70 @@ function DailyDocumentPage({
     setMenu(null);
   }
 
-  function toggleMarkedTodo() {
-    if (!menu?.todo) {
-      setMenu(null);
+  function toggleTodo(todo: TemporaryTodo) {
+    void onToggleTodo(todo);
+    setNotice(todo.isCompleted ? "正在恢复为未完成…" : "正在标记完成…");
+  }
+
+  function jumpToNote(todo: TemporaryTodo) {
+    const noteId = todo.originNoteId ?? todo.sourceNoteId;
+    const text = todo.originText ?? todo.sourceText ?? todo.title;
+    if (!noteId) {
+      setNotice("该待办没有来源笔记");
       return;
     }
-    void onToggleTodo(menu.todo);
-    setMenu(null);
+    const sourceNote = notes.find((item) => item.id === noteId);
+    const targetDate = sourceNote?.listDate;
+    if (!targetDate) {
+      setNotice("来源笔记已不存在");
+      return;
+    }
+    setLocateRequest({ date: targetDate, text });
+    if (targetDate !== selectedDate) void selectDate(targetDate);
+    else window.setTimeout(() => scrollToNoteText(text), 0);
   }
 
   function scrollToNoteText(text: string) {
     const quill = quillRef.current;
     if (!quill || !text) return;
-    const editor = quill.root;
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    const candidates: { node: Node; offset: number }[] = [];
-    let node: Node | null = walker.nextNode();
-    while (node) {
-      const value = node.textContent ?? "";
-      const parent = node.parentElement;
-      const insideTodo = parent?.closest("[data-todo-id], [data-todo-check], [data-back-note]");
-      if (!insideTodo) {
-        let from = 0;
-        while (from < value.length) {
-          const found = value.indexOf(text, from);
-          if (found < 0) break;
-          candidates.push({ node, offset: found });
-          from = found + Math.max(text.length, 1);
-        }
-      }
-      node = walker.nextNode();
-    }
-    if (!candidates.length) {
+    const fullText = quill.getText();
+    const index = fullText.indexOf(text);
+    if (index < 0) {
       setNotice("未找到该待办对应的笔记原文");
       return;
     }
-    const target = candidates[candidates.length - 1];
-    const quillIndex = quill.getIndex(target.node as any);
-    quill.setSelection(quillIndex + target.offset, text.length, "silent");
-    const range = document.createRange();
-    range.setStart(target.node, target.offset);
-    range.setEnd(target.node, Math.min(target.offset + text.length, (target.node.textContent ?? "").length));
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    const selectionElement = editor.querySelector(".ql-editor") ?? editor;
-    const rect = range.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > window.innerHeight) {
-      const scrollContainer = selectionElement.closest(".daily-document-panel") ?? selectionElement;
-      scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
+    quill.setSelection(index, text.length, "silent");
+    quill.focus();
+    const editor = quill.root;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node: Node | null = walker.nextNode();
+    let remaining = index;
+    let startNode: Node | null = null;
+    let startOffset = 0;
+    while (node) {
+      const length = node.textContent?.length ?? 0;
+      if (remaining < length) {
+        startNode = node;
+        startOffset = remaining;
+        break;
+      }
+      remaining -= length;
+      node = walker.nextNode();
+    }
+    if (startNode) {
+      const range = document.createRange();
+      range.setStart(startNode, startOffset);
+      range.setEnd(startNode, Math.min(startOffset + text.length, (startNode.textContent ?? "").length));
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const rect = range.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        const scrollContainer = editor.closest(".daily-document-panel") ?? editor;
+        scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
     }
     setNotice("已定位到来源笔记原文");
-  }
-
-  function handleEditorClick(event: ReactMouseEvent<HTMLDivElement>) {
-    const target = event.target as HTMLElement;
-    const backLink = target.closest("[data-back-note]") as HTMLElement | null;
-    if (backLink) {
-      event.preventDefault();
-      event.stopPropagation();
-      const noteId = backLink.getAttribute("data-back-note");
-      const text = backLink.getAttribute("data-back-text") ?? "";
-      const sourceNote = notes.find((item) => item.id === noteId);
-      const targetDate = sourceNote?.listDate;
-      if (!targetDate) {
-        setNotice("来源笔记已不存在");
-        return;
-      }
-      setLocateRequest({ date: targetDate, text });
-      if (targetDate !== selectedDate) void selectDate(targetDate);
-      else window.setTimeout(() => scrollToNoteText(text), 0);
-      return;
-    }
-    const checkbox = target.closest("[data-todo-check]") as HTMLElement | null;
-    if (checkbox) {
-      event.preventDefault();
-      event.stopPropagation();
-      const id = checkbox.getAttribute("data-todo-check");
-      const todo = todos.find((item) => item.id === id);
-      if (!todo) return;
-      void onToggleTodo(todo);
-      setNotice(todo.isCompleted ? "正在恢复为未完成…" : "正在标记完成…");
-      return;
-    }
-    const marker = target.closest("[data-todo-id]") as HTMLElement | null;
-    if (marker) {
-      event.preventDefault();
-      event.stopPropagation();
-      const id = marker.getAttribute("data-todo-id");
-      const todo = todos.find((item) => item.id === id);
-      if (todo) onEditTodo(todo);
-    }
   }
 
   return (
@@ -2586,6 +2496,30 @@ function DailyDocumentPage({
       </div>
       <div className="document-status" role="status">{notice || `文档日期：${selectedDate}`}</div>
       <section className="daily-document-panel">
+        <div className="daily-todo-region">
+          <p><strong>待办区域</strong></p>
+          <div className="daily-todo-list">
+            {dayTodos.length === 0 && <p className="daily-todo-empty">当天暂无待办</p>}
+            {dayTodos.map((todo) => {
+              const text = todo.sourceText ?? todo.title;
+              const canJump = Boolean(todo.originNoteId ?? todo.sourceNoteId);
+              return (
+                <p key={todo.id} className={`daily-todo-row${todo.isCompleted ? " done" : ""}`}>
+                  <button
+                    type="button"
+                    className={`todo-check-button${todo.isCompleted ? " checked" : ""}`}
+                    title={todo.isCompleted ? "恢复为未完成" : "标记完成"}
+                    onClick={() => toggleTodo(todo)}
+                  >{todo.isCompleted ? "☑" : "☐"}</button>
+                  <button type="button" className="todo-text-button" onClick={() => onEditTodo(todo)}>{text}</button>
+                  {canJump && (
+                    <button type="button" className="todo-back-link" onClick={() => jumpToNote(todo)}>回到笔记</button>
+                  )}
+                </p>
+              );
+            })}
+          </div>
+        </div>
         <div id="daily-quill-toolbar" className="daily-quill-toolbar">
           <button className="ql-bold" type="button" title="加粗" />
           <button className="ql-italic" type="button" title="斜体" />
@@ -2593,21 +2527,18 @@ function DailyDocumentPage({
           <button className="ql-list" value="ordered" type="button" title="编号列表" />
           <button className="ql-list" value="bullet" type="button" title="项目符号" />
           <button className="ql-blockquote" type="button" title="引用" />
-          <span className="daily-quill-hint">选中文字后右键：加为临时待办 / 标记完成</span>
+          <span className="daily-quill-hint">选中文字后右键：加为临时待办</span>
         </div>
         <div
           ref={editorHostRef}
           className="daily-quill-editor"
-          onClick={handleEditorClick}
           onContextMenu={openContextMenu}
         />
         {!online && <p className="hint-text">离线时无法保存文档；请恢复网络后重试。</p>}
       </section>
       {menu && (
         <div className="daily-context-menu" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
-          {menu.todoId
-            ? <button type="button" onClick={toggleMarkedTodo}>{menu.done ? "恢复为未完成" : "标记待办完成"}</button>
-            : <button type="button" disabled={!menu.text} onClick={() => void addAsTodo()}>加为临时待办</button>}
+          <button type="button" disabled={!menu.text} onClick={() => void addAsTodo()}>加为临时待办</button>
         </div>
       )}
       <p className="notebook-storage-note">每日文档与待办数据保存在同一 OSS 数据对象中。此应用不提供独立权限或私密空间，请勿记录不适合共享的敏感信息。</p>
