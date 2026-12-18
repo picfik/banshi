@@ -2353,22 +2353,19 @@ function DailyDocumentPage({
       attempts += 1;
       const quill = quillRef.current;
       const switched = selectedDateRef.current === targetDate;
-      const loaded = notesRef.current.find((item) => item.id === lastLoadedIdRef.current);
-      const dateReady = Boolean(loaded && loaded.isDailyDocument && loaded.listDate === targetDate);
-      const found = quill && switched && dateReady ? findNoteTextRange(targetText) : null;
-      if (found) {
-        revealNoteText(found, targetText.length);
+      const foundIndex = quill && switched ? findNoteTextIndex(targetText) : -1;
+      if (foundIndex >= 0) {
+        revealNoteText(foundIndex, targetText.length);
         setNotice("已定位到来源笔记原文");
         setLocateRequest(null);
         window.clearInterval(timer);
         return;
       }
-      if (attempts >= 80) {
-        if (switched && dateReady) {
-          const editor = quill?.root;
-          const noteTitle = editor?.querySelector("p strong");
+      if (attempts >= 60) {
+        if (switched && quill) {
+          const noteTitle = quill.root.querySelector("p strong");
           if (noteTitle) noteTitle.scrollIntoView({ block: "start", behavior: "smooth" });
-          setNotice(`已跳到 ${targetDate} 的笔记，但未找到该待办对应的原文段落`);
+          setNotice(`已打开 ${targetDate} 的笔记，但未找到原文段落`);
         } else {
           setNotice(`未能打开 ${targetDate} 的笔记文档`);
         }
@@ -2483,48 +2480,35 @@ function DailyDocumentPage({
       setNotice("来源笔记已不存在");
       return;
     }
+    setNotice(`正在跳转到 ${targetDate} 的笔记…`);
     setLocateRequest({ date: targetDate, text });
     if (targetDate !== selectedDate) void selectDate(targetDate);
   }
 
-  function findNoteTextRange(text: string): { index: number; startNode: Node; startOffset: number } | null {
+  function findNoteTextIndex(text: string): number {
     const quill = quillRef.current;
-    if (!quill || !text) return null;
-    const fullText = quill.getText();
-    const index = fullText.indexOf(text);
-    if (index < 0) return null;
-    const editor = quill.root;
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    let node: Node | null = walker.nextNode();
-    let remaining = index;
-    while (node) {
-      const length = node.textContent?.length ?? 0;
-      if (remaining < length) return { index, startNode: node, startOffset: remaining };
-      remaining -= length;
-      node = walker.nextNode();
-    }
-    return null;
+    if (!quill || !text) return -1;
+    return quill.getText().indexOf(text);
   }
 
-  function revealNoteText(found: { index: number; startNode: Node; startOffset: number }, textLength: number) {
+  function revealNoteText(index: number, textLength: number) {
     const quill = quillRef.current;
     if (!quill) return;
     suppressSelectionMenuRef.current = true;
-    quill.setSelection(found.index, textLength, "silent");
+    quill.setSelection(index, textLength, "silent");
     quill.focus();
     window.setTimeout(() => { suppressSelectionMenuRef.current = false; }, 0);
-    const range = document.createRange();
-    const nodeLength = (found.startNode.textContent ?? "").length;
-    range.setStart(found.startNode, found.startOffset);
-    range.setEnd(found.startNode, Math.min(found.startOffset + textLength, nodeLength));
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    const rect = range.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+    const bounds = quill.getBounds(index, textLength);
+    if (bounds) {
       const editor = quill.root;
-      const scrollContainer = editor.closest(".daily-document-panel") ?? editor;
-      scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (bounds.top < 0 || bounds.bottom > editor.clientHeight) {
+        editor.scrollTop = Math.max(0, bounds.top - editor.clientHeight / 2);
+      }
+      const rect = editor.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        const scrollContainer = editor.closest(".daily-document-panel") ?? editor;
+        scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
     }
   }
 
