@@ -1069,9 +1069,11 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
     if (!isValidDateKey(listDate)) error(400, "INVALID_DAILY_DATE", "待办所属清单日期无效");
     const entryKind = body.entryKind === "reminder" ? "reminder" : "todo";
     const repeat = parseRepeat(body.repeat);
+    const hasOriginNote = typeof body.originNoteId === "string" && Boolean(body.originNoteId.trim());
+    const createdAt = hasOriginNote ? `${listDate}T12:00:00.000Z` : now;
     const todo: TemporaryTodo = {
       id: crypto.randomUUID(), title, dueDate, assignee,
-      isCompleted: false, completedAt: null, createdAt: now, updatedAt: now,
+      isCompleted: false, completedAt: null, createdAt, updatedAt: now,
       listDate, entryKind, originalDueDate: dueDate, carriedFrom: null,
       repeat,
       sourceNoteId: typeof body.sourceNoteId === "string" ? body.sourceNoteId : null,

@@ -2463,8 +2463,8 @@ function DailyDocumentPage({
       setNotice("该待办没有来源笔记");
       return;
     }
-    const sourceNote = notes.find((item) => item.id === noteId);
-    const targetDate = todo.carriedFrom ?? sourceNote?.listDate;
+    const createdDate = /^\d{4}-\d{2}-\d{2}/.test(todo.createdAt) ? todo.createdAt.slice(0, 10) : null;
+    const targetDate = createdDate ?? (todo.carriedFrom ?? notes.find((item) => item.id === noteId)?.listDate);
     if (!targetDate) {
       setNotice("来源笔记已不存在");
       return;

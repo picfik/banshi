@@ -599,6 +599,30 @@ test("todos originating from a note get a back-to-note link, including existing 
   assert.ok(daily.content.includes('data-back-note="note-1"'), "existing todo should regain back link");
 });
 
+test("note-origin todo keeps its created date after carry-over for back-to-note", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const sourceDate = "2024-03-06";
+  const today = (await context.api("/api/daily-lists")).today;
+
+  const created = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "旧笔记待办", dueDate: sourceDate, listDate: sourceDate, assignee: "林楚",
+      originNoteId: "note-old", originText: "旧笔记原文",
+    }),
+  });
+  assert.equal(created.todo.createdAt.slice(0, 10), sourceDate, "created date should be the source note date");
+
+  await context.api("/api/daily-lists/ensure", {
+    method: "POST",
+    body: JSON.stringify({ date: today }),
+  });
+  const after = (await context.api("/api/todos")).todos.find((item) => item.id === created.todo.id);
+  assert.equal(after.listDate, today, "todo should be carried to today");
+  assert.equal(after.createdAt.slice(0, 10), sourceDate, "created date must stay on source date after carry-over");
+});
+
 test("sync keeps source note text so back-to-note can locate it", async (t) => {
   const context = await setup();
   t.after(() => context.close());
