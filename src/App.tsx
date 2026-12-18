@@ -259,6 +259,15 @@ function App() {
     setNotes(result.notes);
   }, []);
 
+  const refreshDailyData = useCallback(async () => {
+    const [todoResult, noteResult] = await Promise.all([
+      api<{ todos: TemporaryTodo[] }>("/api/todos"),
+      api<{ notes: Note[] }>("/api/notes"),
+    ]);
+    setTodos(todoResult.todos);
+    setNotes(noteResult.notes);
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
@@ -267,14 +276,11 @@ function App() {
         body: jsonBody({}),
       });
       setToday(ensured.today || toDateKey());
-      const [cfg, todoResult, noteResult] = await Promise.all([
+      const [cfg] = await Promise.all([
         api<ConfigResponse>("/api/config"),
-        api<{ todos: TemporaryTodo[] }>("/api/todos"),
-        api<{ notes: Note[] }>("/api/notes"),
+        refreshDailyData(),
       ]);
       setConfig(cfg);
-      setTodos(todoResult.todos);
-      setNotes(noteResult.notes);
       setError("");
 
       const loadSecondary = async () => {
@@ -296,7 +302,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [handleError, refreshCases]);
+  }, [handleError, refreshCases, refreshDailyData]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -1111,7 +1117,7 @@ function App() {
       body: jsonBody({ date, carryOver: false }),
     });
     setToday(result.today || toDateKey());
-    await loadWorkspace();
+    await refreshDailyData();
   }
 
   function openNotebookWindow(noteId: string | null, caseId: string) {
@@ -2272,9 +2278,11 @@ function DailyDocumentPage({
   selectedDateRef.current = selectedDate;
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
+  const documentNoteRef = useRef<Note | null>(null);
   const todoHtmlRef = useRef(TODO_SECTION_TITLE);
   const [locateRequest, setLocateRequest] = useState<{ date: string; text: string } | null>(null);
   const documentNote = notes.find((note) => note.isDailyDocument && note.listDate === selectedDate) ?? null;
+  documentNoteRef.current = documentNote;
   const markedTodos = todos.filter((todo) =>
     !todo.isCompleted && (todo.sourceNoteId === documentNote?.id || todo.listDate === selectedDate));
   const dayTodos = todos.filter((todo) =>
@@ -2352,8 +2360,15 @@ function DailyDocumentPage({
     const timer = window.setInterval(() => {
       attempts += 1;
       const quill = quillRef.current;
-      const switched = selectedDateRef.current === targetDate;
-      const foundIndex = quill && switched ? findNoteTextIndex(targetText) : -1;
+      const currentNote = documentNoteRef.current;
+      const dateReady = Boolean(
+        quill &&
+        currentNote &&
+        selectedDateRef.current === targetDate &&
+        currentNote.listDate === targetDate &&
+        lastLoadedIdRef.current === currentNote.id,
+      );
+      const foundIndex = dateReady && quill ? findNoteTextIndex(targetText) : -1;
       if (foundIndex >= 0) {
         revealNoteText(foundIndex, targetText.length);
         setNotice("已定位到来源笔记原文");
@@ -2362,7 +2377,7 @@ function DailyDocumentPage({
         return;
       }
       if (attempts >= 60) {
-        if (switched && quill) {
+        if (dateReady && quill) {
           const noteTitle = quill.root.querySelector("p strong");
           if (noteTitle) noteTitle.scrollIntoView({ block: "start", behavior: "smooth" });
           setNotice(`已打开 ${targetDate} 的笔记，但未找到原文段落`);
@@ -2413,7 +2428,7 @@ function DailyDocumentPage({
     setNotice("正在生成当日文档…");
     try {
       await onEnsureDate(date);
-      setNotice("");
+      setNotice((current) => (current === "正在生成当日文档…" ? "" : current));
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "日期切换失败");
     }
