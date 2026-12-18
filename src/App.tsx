@@ -2261,6 +2261,7 @@ function DailyDocumentPage({
   const quillRef = useRef<QuillInstance | null>(null);
   const dirtyRef = useRef(false);
   const suppressTextChangeRef = useRef(false);
+  const suppressSelectionMenuRef = useRef(false);
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
   const todoHtmlRef = useRef(TODO_SECTION_TITLE);
@@ -2286,6 +2287,19 @@ function DailyDocumentPage({
         dirtyRef.current = true;
         setDirtyTick((value) => value + 1);
         setNotice("");
+      });
+      quill.on("selection-change", (range: { index: number; length: number } | null) => {
+        if (suppressSelectionMenuRef.current || !range || range.length === 0) return;
+        const text = quill.getText(range.index, range.length).trim();
+        if (!text) return;
+        const bounds = quill.getBounds(range.index, range.length);
+        const hostRect = editorHostRef.current?.getBoundingClientRect();
+        if (!bounds || !hostRect) return;
+        setMenu({
+          x: Math.min(hostRect.left + bounds.left, window.innerWidth - 190),
+          y: Math.min(hostRect.top + bounds.top + bounds.height + 6, window.innerHeight - 110),
+          text,
+        });
       });
       quillRef.current = quill;
       setQuillReady(true);
@@ -2325,10 +2339,16 @@ function DailyDocumentPage({
   useEffect(() => {
     if (!locateRequest || !quillReady) return;
     if (selectedDate !== locateRequest.date || !documentNote) return;
+    if (documentNote.listDate !== locateRequest.date) return;
+    if (lastLoadedIdRef.current !== documentNote.id) return;
     const timer = window.setTimeout(() => {
-      scrollToNoteText(locateRequest.text);
-      setLocateRequest(null);
-    }, 60);
+      const found = findNoteTextRange(locateRequest.text);
+      if (found) {
+        revealNoteText(found, locateRequest.text.length);
+        setNotice("已定位到来源笔记原文");
+        setLocateRequest(null);
+      }
+    }, 80);
     return () => window.clearTimeout(timer);
   }, [locateRequest, selectedDate, documentNote?.id, documentNote?.content, quillReady]);
 
@@ -2437,54 +2457,55 @@ function DailyDocumentPage({
     }
     setLocateRequest({ date: targetDate, text });
     if (targetDate !== selectedDate) void selectDate(targetDate);
-    else window.setTimeout(() => scrollToNoteText(text), 0);
   }
 
-  function scrollToNoteText(text: string) {
+  function findNoteTextRange(text: string): { index: number; startNode: Node; startOffset: number } | null {
     const quill = quillRef.current;
-    if (!quill || !text) return;
+    if (!quill || !text) return null;
     const fullText = quill.getText();
     const index = fullText.indexOf(text);
-    if (index < 0) {
-      setNotice("未找到该待办对应的笔记原文");
-      return;
-    }
-    quill.setSelection(index, text.length, "silent");
-    quill.focus();
+    if (index < 0) return null;
     const editor = quill.root;
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
     let node: Node | null = walker.nextNode();
     let remaining = index;
-    let startNode: Node | null = null;
-    let startOffset = 0;
     while (node) {
       const length = node.textContent?.length ?? 0;
-      if (remaining < length) {
-        startNode = node;
-        startOffset = remaining;
-        break;
-      }
+      if (remaining < length) return { index, startNode: node, startOffset: remaining };
       remaining -= length;
       node = walker.nextNode();
     }
-    if (startNode) {
-      const range = document.createRange();
-      range.setStart(startNode, startOffset);
-      range.setEnd(startNode, Math.min(startOffset + text.length, (startNode.textContent ?? "").length));
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      const rect = range.getBoundingClientRect();
-      if (rect.top < 0 || rect.bottom > window.innerHeight) {
-        const scrollContainer = editor.closest(".daily-document-panel") ?? editor;
-        scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
+    return null;
+  }
+
+  function revealNoteText(found: { index: number; startNode: Node; startOffset: number }, textLength: number) {
+    const quill = quillRef.current;
+    if (!quill) return;
+    suppressSelectionMenuRef.current = true;
+    quill.setSelection(found.index, textLength, "silent");
+    quill.focus();
+    window.setTimeout(() => { suppressSelectionMenuRef.current = false; }, 0);
+    const range = document.createRange();
+    const nodeLength = (found.startNode.textContent ?? "").length;
+    range.setStart(found.startNode, found.startOffset);
+    range.setEnd(found.startNode, Math.min(found.startOffset + textLength, nodeLength));
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const rect = range.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      const editor = quill.root;
+      const scrollContainer = editor.closest(".daily-document-panel") ?? editor;
+      scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-    setNotice("已定位到来源笔记原文");
   }
 
   return (
-    <div className="notebook-page" onClick={() => setMenu(null)}>
+    <div className="notebook-page" onClick={(event) => {
+      const target = event.target as HTMLElement;
+      if (target.closest(".daily-context-menu") || target.closest(".daily-quill-editor")) return;
+      setMenu(null);
+    }}>
       <header className="notebook-heading">
         <div><p className="eyebrow">每日文档 · 自动创建 · 跨设备同步</p><h1>每日清单</h1><p>每天一份文档，上方是待办区域、下方是笔记区域；选中文字右键即可加为当天待办。</p></div>
       </header>
