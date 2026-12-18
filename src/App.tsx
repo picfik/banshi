@@ -2464,7 +2464,7 @@ function DailyDocumentPage({
       return;
     }
     const sourceNote = notes.find((item) => item.id === noteId);
-    const targetDate = sourceNote?.listDate;
+    const targetDate = todo.carriedFrom ?? sourceNote?.listDate;
     if (!targetDate) {
       setNotice("来源笔记已不存在");
       return;
