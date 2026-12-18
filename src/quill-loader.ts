@@ -1,15 +1,15 @@
 type QuillModule = typeof import("quill");
 
-let quillPromise: Promise<[QuillModule, unknown]> | null = null;
+let quillPromise: Promise<QuillModule> | null = null;
 
 export function preloadQuill(): void {
   if (!quillPromise) {
-    quillPromise = Promise.all([import("quill"), import("quill/dist/quill.snow.css")]);
+    quillPromise = import("quill").then((module) => module);
     quillPromise.catch(() => {});
   }
 }
 
-export async function loadQuill(): Promise<[QuillModule, unknown]> {
+export async function loadQuill(): Promise<QuillModule> {
   preloadQuill();
   const pending = quillPromise;
   if (!pending) throw new Error("富文本编辑器加载失败");

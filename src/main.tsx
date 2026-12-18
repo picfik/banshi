@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import "quill/dist/quill.snow.css";
 import "./styles.css";
 import { preloadOssSdk } from "./oss";
 import { preloadQuill } from "./quill-loader";

@@ -2274,7 +2274,7 @@ function DailyDocumentPage({
 
   useEffect(() => {
     let disposed = false;
-    void loadQuill().then(([module]) => {
+    void loadQuill().then((module) => {
       if (disposed || !editorHostRef.current) return;
       const Quill = module.default;
       const quill = new Quill(editorHostRef.current, {
@@ -2542,12 +2542,12 @@ function DailyDocumentPage({
           </div>
         </div>
         <div id="daily-quill-toolbar" className="daily-quill-toolbar">
-          <button className="ql-bold" type="button" title="加粗" />
-          <button className="ql-italic" type="button" title="斜体" />
-          <button className="ql-underline" type="button" title="下划线" />
-          <button className="ql-list" value="ordered" type="button" title="编号列表" />
-          <button className="ql-list" value="bullet" type="button" title="项目符号" />
-          <button className="ql-blockquote" type="button" title="引用" />
+          <button className="ql-bold" data-icon="B" type="button" title="加粗" />
+          <button className="ql-italic" data-icon="I" type="button" title="斜体" />
+          <button className="ql-underline" data-icon="U" type="button" title="下划线" />
+          <button className="ql-list" value="ordered" data-icon="1." type="button" title="编号列表" />
+          <button className="ql-list" value="bullet" data-icon="•" type="button" title="项目符号" />
+          <button className="ql-blockquote" data-icon="❝" type="button" title="引用" />
           <span className="daily-quill-hint">选中文字后右键：加为临时待办</span>
         </div>
         <div
