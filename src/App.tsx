@@ -1049,6 +1049,7 @@ function App() {
     dueDate: string,
     sourceNoteId: string | null = null,
     sourceText: string | null = null,
+    assigneeOverride?: string,
   ): Promise<TemporaryTodo | null> {
     const normalized = normalizeDueDate(dueDate);
     const finalDueDate = /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : toDateKey();
@@ -1060,7 +1061,7 @@ function App() {
         body: jsonBody({
           title,
           dueDate: finalDueDate,
-          assignee: config?.username ?? "待分配",
+          assignee: assigneeOverride ?? config?.username ?? "待分配",
           entryKind,
           listDate: finalDueDate,
           sourceNoteId,
@@ -1773,7 +1774,7 @@ function App() {
               online={online}
               onUpdate={updateNote}
               onEnsureDate={ensureDailyDate}
-              onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text)}
+              onCreateTextTodo={(text, noteId) => createDailyTodo(text, "todo", today, noteId, text, "林楚")}
               onToggleTodo={toggleTodoCompleted}
               onEditTodo={(todo) => { setTodoEditing(todo); setTodoOpen(true); }}
             />
