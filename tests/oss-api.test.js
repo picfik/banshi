@@ -400,7 +400,7 @@ test("daily document migrates legacy mixed content into todo and note sections",
   assert.ok(doc.content.indexOf("继续记笔记") > doc.content.indexOf("笔记区域"));
 });
 
-test("syncing a todo removes its original note paragraph", async (t) => {
+test("syncing a todo keeps its original note paragraph for back-to-note", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   const date = new Date();
@@ -428,7 +428,7 @@ test("syncing a todo removes its original note paragraph", async (t) => {
   const { notes } = await context.api("/api/notes");
   const doc = notes.find((note) => note.id === "source-doc");
   assert.ok(doc.content.includes('data-todo-id="source-todo"'));
-  assert.ok(!doc.content.includes("<p>原始笔记文字</p>"));
+  assert.ok(doc.content.includes("<p>原始笔记文字</p>"), "original note paragraph must remain");
   assert.ok(doc.content.includes("其他笔记"));
 });
 
@@ -597,6 +597,35 @@ test("todos originating from a note get a back-to-note link, including existing 
   notes = await context.api("/api/notes");
   daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
   assert.ok(daily.content.includes('data-back-note="note-1"'), "existing todo should regain back link");
+});
+
+test("sync keeps source note text so back-to-note can locate it", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const { today } = await context.api("/api/daily-lists");
+
+  const created = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "从笔记加的待办", dueDate: today, assignee: "林楚",
+      sourceText: "珍贵的笔记原文", originNoteId: "note-1", originText: "珍贵的笔记原文",
+    }),
+  });
+  assert.ok(created.todo.id);
+
+  await context.api(`/api/todos/${created.todo.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      title: created.todo.title, dueDate: created.todo.dueDate, assignee: created.todo.assignee,
+      isCompleted: true, repeat: "none",
+    }),
+  });
+
+  const notes = await context.api("/api/notes");
+  const daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(daily.content.includes("珍贵的笔记原文"), "source note text must remain for back-to-note");
+  assert.ok(daily.content.includes(`data-todo-id="${created.todo.id}"`), "todo block must remain");
+  assert.ok(daily.content.includes("data-back-note"));
 });
 
 test("every todo in the same document gets a back link, including legacy todos", async (t) => {

@@ -2251,6 +2251,7 @@ function DailyDocumentPage({
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const quillRef = useRef<QuillInstance | null>(null);
   const dirtyRef = useRef(false);
+  const suppressTextChangeRef = useRef(false);
   const lastSavedRef = useRef("");
   const lastLoadedIdRef = useRef<string | null>(null);
   const [locateRequest, setLocateRequest] = useState<{ date: string; text: string } | null>(null);
@@ -2342,6 +2343,7 @@ function DailyDocumentPage({
         placeholder: "在下方笔记区域写下今天的想法和安排；选中文字右键可加为待办。",
       });
       quill.on("text-change", () => {
+        if (suppressTextChangeRef.current) return;
         dirtyRef.current = true;
         setDirtyTick((value) => value + 1);
         setNotice("");
@@ -2357,16 +2359,23 @@ function DailyDocumentPage({
     };
   }, []);
 
+  function applyEditorHtml(html: string, noteId: string) {
+    const quill = quillRef.current;
+    if (!quill) return;
+    suppressTextChangeRef.current = true;
+    quill.root.innerHTML = sanitizeRichText(html);
+    window.setTimeout(() => { suppressTextChangeRef.current = false; }, 0);
+    lastLoadedIdRef.current = noteId;
+    lastSavedRef.current = html;
+    dirtyRef.current = false;
+  }
+
   useEffect(() => {
     const quill = quillRef.current;
     if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
     const switchedDocument = lastLoadedIdRef.current !== documentNote.id;
     if (!switchedDocument && documentNote.content === lastSavedRef.current) return;
-    if (!switchedDocument && quill.root.contains(document.activeElement)) return;
-    quill.root.innerHTML = sanitizeRichText(documentNote.content);
-    lastLoadedIdRef.current = documentNote.id;
-    lastSavedRef.current = documentNote.content;
-    dirtyRef.current = false;
+    applyEditorHtml(documentNote.content, documentNote.id);
   }, [documentNote?.id, documentNote?.content, quillReady]);
 
   useEffect(() => {
@@ -2453,10 +2462,6 @@ function DailyDocumentPage({
       setMenu(null);
       return;
     }
-    quill.deleteText(menu.index, menu.length);
-    dirtyRef.current = true;
-    setDirtyTick((value) => value + 1);
-    await saveDocument();
     const todo = await onCreateTextTodo(text, documentNote.id, selectedDate);
     if (!todo) {
       setNotice("加为待办失败");
@@ -2467,16 +2472,11 @@ function DailyDocumentPage({
     try {
       const latest = await api<{ notes: Note[] }>("/api/notes");
       const fresh = latest.notes.find((item) => item.isDailyDocument && item.listDate === selectedDate);
-      if (fresh && quillRef.current) {
-        quillRef.current.root.innerHTML = sanitizeRichText(fresh.content);
-        lastLoadedIdRef.current = fresh.id;
-        lastSavedRef.current = fresh.content;
-        dirtyRef.current = false;
-      }
+      if (fresh) applyEditorHtml(fresh.content, fresh.id);
     } catch {
       // 文档已从服务端回填；此处失败不影响待办创建结果
     }
-    setNotice("已移到待办区域并标记");
+    setNotice("已加为待办，原文仍保留在笔记中");
     setMenu(null);
   }
 
@@ -2485,10 +2485,6 @@ function DailyDocumentPage({
       setMenu(null);
       return;
     }
-    const quill = quillRef.current;
-    if (quill) {
-      quill.formatText(menu.index, menu.length, "todoDone", !menu.done);
-    }
     void onToggleTodo(menu.todo);
     setMenu(null);
   }
@@ -2496,54 +2492,45 @@ function DailyDocumentPage({
   function scrollToNoteText(text: string) {
     const quill = quillRef.current;
     if (!quill || !text) return;
-    const fullText = quill.getText();
-    const index = fullText.indexOf(text);
-    if (index < 0) {
+    const editor = quill.root;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    const candidates: { node: Node; offset: number }[] = [];
+    let node: Node | null = walker.nextNode();
+    while (node) {
+      const value = node.textContent ?? "";
+      const parent = node.parentElement;
+      const insideTodo = parent?.closest("[data-todo-id], [data-todo-check], [data-back-note]");
+      if (!insideTodo) {
+        let from = 0;
+        while (from < value.length) {
+          const found = value.indexOf(text, from);
+          if (found < 0) break;
+          candidates.push({ node, offset: found });
+          from = found + Math.max(text.length, 1);
+        }
+      }
+      node = walker.nextNode();
+    }
+    if (!candidates.length) {
       setNotice("未找到该待办对应的笔记原文");
       return;
     }
-    quill.setSelection(index, text.length, "silent");
-    quill.focus();
-    const editor = quill.root;
+    const target = candidates[candidates.length - 1];
+    const quillIndex = quill.getIndex(target.node as any);
+    quill.setSelection(quillIndex + target.offset, text.length, "silent");
     const range = document.createRange();
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    let node: Node | null = walker.nextNode();
-    let remaining = index;
-    let startNode: Node | null = null;
-    let startOffset = 0;
-    while (node) {
-      const length = node.textContent?.length ?? 0;
-      if (remaining < length) {
-        startNode = node;
-        startOffset = remaining;
-        break;
-      }
-      remaining -= length;
-      node = walker.nextNode();
-    }
-    if (startNode) {
-      range.setStart(startNode, startOffset);
-      range.setEnd(startNode, Math.min(startOffset + text.length, startNode.textContent?.length ?? startOffset));
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
+    range.setStart(target.node, target.offset);
+    range.setEnd(target.node, Math.min(target.offset + text.length, (target.node.textContent ?? "").length));
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
     const selectionElement = editor.querySelector(".ql-editor") ?? editor;
     const rect = range.getBoundingClientRect();
-    if (rect.top >= 0 && rect.bottom <= window.innerHeight) return;
-    const scrollContainer = selectionElement.closest(".daily-document-panel") ?? selectionElement;
-    scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
-  }
-
-  function updateTodoVisual(id: string, completed: boolean) {
-    const root = quillRef.current?.root;
-    if (!root) return;
-    const checkbox = root.querySelector(`[data-todo-check="${id}"]`);
-    if (checkbox) {
-      checkbox.classList.toggle("checked", completed);
-      checkbox.textContent = completed ? "☑" : "☐";
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      const scrollContainer = selectionElement.closest(".daily-document-panel") ?? selectionElement;
+      scrollContainer.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-    root.querySelector(`[data-todo-id="${id}"]`)?.classList.toggle("todo-done", completed);
+    setNotice("已定位到来源笔记原文");
   }
 
   function handleEditorClick(event: ReactMouseEvent<HTMLDivElement>) {
@@ -2572,9 +2559,8 @@ function DailyDocumentPage({
       const id = checkbox.getAttribute("data-todo-check");
       const todo = todos.find((item) => item.id === id);
       if (!todo) return;
-      updateTodoVisual(todo.id, !todo.isCompleted);
       void onToggleTodo(todo);
-      setNotice(todo.isCompleted ? "已恢复为未完成" : "已标记完成并保存");
+      setNotice(todo.isCompleted ? "正在恢复为未完成…" : "正在标记完成…");
       return;
     }
     const marker = target.closest("[data-todo-id]") as HTMLElement | null;
