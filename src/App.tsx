@@ -1500,6 +1500,10 @@ function App() {
     if (!result.caseId) return;
     const record = cases.find((item) => item.id === result.caseId);
     if (!record) return;
+    setNotebookPage(false);
+    setLibraryPage(false);
+    setCaseListPage(false);
+    setSettingsPage(null);
     await selectCase(record);
     if (result.stepId) setSelectedStepId(result.stepId);
     setSearchOpen(false);
