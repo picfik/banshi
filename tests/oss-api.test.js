@@ -533,6 +533,34 @@ test("carrying unfinished todos to today is idempotent", async (t) => {
   assert.equal(after.listDate, target);
 });
 
+test("completing a todo keeps its block in the daily document", async (t) => {
+  const context = await setup();
+  t.after(() => context.close());
+  const { today } = await context.api("/api/daily-lists");
+  const created = await context.api("/api/todos", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "笔记待办", dueDate: today, assignee: "林楚",
+      sourceNoteId: "note-9", sourceText: "采集的笔记原文",
+    }),
+  });
+  const todoId = created.todo.id;
+
+  await context.api(`/api/todos/${todoId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      title: created.todo.title, dueDate: created.todo.dueDate, assignee: created.todo.assignee,
+      isCompleted: true, repeat: "none",
+    }),
+  });
+
+  const notes = await context.api("/api/notes");
+  const daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(daily.content.includes(`data-todo-id="${todoId}"`), "completed todo block should remain in document");
+  assert.ok(daily.content.includes("采集的笔记原文"));
+  assert.ok(daily.content.includes("☑"));
+});
+
 test("todos originating from a note get a back-to-note link, including existing ones", async (t) => {
   const context = await setup();
   t.after(() => context.close());

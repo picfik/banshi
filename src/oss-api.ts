@@ -282,14 +282,10 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         note.content = note.content.replace(`<span class="todo-mark" ${marker}>`, `${checkSpan}<span class="todo-mark" ${marker}>`);
         changed = true;
       }
-      const unchecked = `<span class="todo-checkbox" ${checkbox}>`;
-      const checked = `<span class="todo-checkbox checked" ${checkbox}>`;
-      if (todo.isCompleted && note.content.includes(unchecked)) {
-        note.content = note.content.replace(unchecked, checked);
-        changed = true;
-      }
-      if (!todo.isCompleted && note.content.includes(checked)) {
-        note.content = note.content.replace(checked, unchecked);
+      const checkboxSpanPattern = new RegExp(`<span class="todo-checkbox[^"]*" ${checkbox}>[^<]*</span>`);
+      const currentCheckboxSpan = note.content.match(checkboxSpanPattern)?.[0];
+      if (currentCheckboxSpan && currentCheckboxSpan !== checkSpan) {
+        note.content = note.content.replace(checkboxSpanPattern, checkSpan);
         changed = true;
       }
       const activeMarker = `<span class="todo-mark" ${marker}>`;

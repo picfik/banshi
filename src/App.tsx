@@ -2357,15 +2357,21 @@ function DailyDocumentPage({
     };
   }, []);
 
+  function applyQuillHtml(quill: QuillInstance, html: string): string {
+    const clean = sanitizeRichText(html);
+    quill.setContents(quill.clipboard.convert({ html: clean }), "silent");
+    return clean;
+  }
+
   useEffect(() => {
     const quill = quillRef.current;
     if (!quill || !quillReady || !documentNote || dirtyRef.current) return;
     const switchedDocument = lastLoadedIdRef.current !== documentNote.id;
     if (!switchedDocument && documentNote.content === lastSavedRef.current) return;
     if (!switchedDocument && quill.root.contains(document.activeElement)) return;
-    quill.root.innerHTML = sanitizeRichText(documentNote.content);
+    const clean = applyQuillHtml(quill, documentNote.content);
     lastLoadedIdRef.current = documentNote.id;
-    lastSavedRef.current = documentNote.content;
+    lastSavedRef.current = clean;
     dirtyRef.current = false;
   }, [documentNote?.id, documentNote?.content, quillReady]);
 
@@ -2468,9 +2474,9 @@ function DailyDocumentPage({
       const latest = await api<{ notes: Note[] }>("/api/notes");
       const fresh = latest.notes.find((item) => item.isDailyDocument && item.listDate === selectedDate);
       if (fresh && quillRef.current) {
-        quillRef.current.root.innerHTML = sanitizeRichText(fresh.content);
+        const clean = applyQuillHtml(quillRef.current, fresh.content);
         lastLoadedIdRef.current = fresh.id;
-        lastSavedRef.current = fresh.content;
+        lastSavedRef.current = clean;
         dirtyRef.current = false;
       }
     } catch {
@@ -2488,10 +2494,8 @@ function DailyDocumentPage({
     const quill = quillRef.current;
     if (quill) {
       quill.formatText(menu.index, menu.length, "todoDone", !menu.done);
-      dirtyRef.current = true;
-      setDirtyTick((value) => value + 1);
     }
-    onToggleTodo(menu.todo);
+    void onToggleTodo(menu.todo);
     setMenu(null);
   }
 
@@ -2575,9 +2579,7 @@ function DailyDocumentPage({
       const todo = todos.find((item) => item.id === id);
       if (!todo) return;
       updateTodoVisual(todo.id, !todo.isCompleted);
-      onToggleTodo(todo);
-      dirtyRef.current = true;
-      setDirtyTick((value) => value + 1);
+      void onToggleTodo(todo);
       setNotice(todo.isCompleted ? "已恢复为未完成" : "已标记完成并保存");
       return;
     }
