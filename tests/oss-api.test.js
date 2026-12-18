@@ -628,41 +628,47 @@ test("sync keeps source note text so back-to-note can locate it", async (t) => {
   assert.ok(daily.content.includes("data-back-note"));
 });
 
-test("every todo in the same document gets a back link, including legacy todos", async (t) => {
+test("only todos with a source note get a back link", async (t) => {
   const context = await setup();
   t.after(() => context.close());
   const { today } = await context.api("/api/daily-lists");
 
-  const first = await context.api("/api/todos", {
+  const fromNote = await context.api("/api/todos", {
     method: "POST",
     body: JSON.stringify({
-      title: "第一个", dueDate: today, assignee: "林楚",
+      title: "来自笔记", dueDate: today, assignee: "林楚",
       sourceText: "原文一", originNoteId: "note-1", originText: "原文一",
     }),
   });
-  const second = await context.api("/api/todos", {
+  const plain = await context.api("/api/todos", {
     method: "POST",
-    body: JSON.stringify({
-      title: "第二个", dueDate: today, assignee: "林楚",
-      sourceText: "原文二", originNoteId: "note-1", originText: "原文二",
-    }),
-  });
-  const legacy = await context.api("/api/todos", {
-    method: "POST",
-    body: JSON.stringify({ title: "旧待办", dueDate: today, assignee: "林楚", sourceText: "旧笔记原文" }),
+    body: JSON.stringify({ title: "普通待办", dueDate: today, assignee: "林楚" }),
   });
 
-  const notes = await context.api("/api/notes");
-  const daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
-  for (const id of [first.todo.id, second.todo.id, legacy.todo.id]) {
-    const markerIndex = daily.content.indexOf(`data-todo-id="${id}"`);
+  const blockFor = (content, id) => {
+    const markerIndex = content.indexOf(`data-todo-id="${id}"`);
     assert.ok(markerIndex >= 0, `todo ${id} should be in document`);
-    const block = daily.content.slice(
-      daily.content.lastIndexOf("<p", markerIndex),
-      daily.content.indexOf("</p>", markerIndex) + 4,
+    return content.slice(
+      content.lastIndexOf("<p", markerIndex),
+      content.indexOf("</p>", markerIndex) + 4,
     );
-    assert.ok(block.includes("data-back-note="), `todo ${id} should have a back link`);
-  }
+  };
+
+  let notes = await context.api("/api/notes");
+  let daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(blockFor(daily.content, fromNote.todo.id).includes("data-back-note="), "note todo should have a back link");
+  assert.ok(!blockFor(daily.content, plain.todo.id).includes("data-back-note="), "plain todo must not have a back link");
+
+  await context.api(`/api/todos/${fromNote.todo.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      title: "来自笔记", dueDate: today, assignee: "林楚",
+      isCompleted: true, repeat: "none", originNoteId: null, originText: null,
+    }),
+  });
+  notes = await context.api("/api/notes");
+  daily = notes.notes.find((item) => item.isDailyDocument && item.listDate === today);
+  assert.ok(!blockFor(daily.content, fromNote.todo.id).includes("data-back-note="), "removed source link should be cleaned up");
 });
 
 test("past daily documents can be created and edited without carrying todos", async (t) => {

@@ -21,7 +21,10 @@ function cleanNode(node: Node, document: Document): void {
       const keepBackText = element.tagName === "SPAN" && attribute.name === "data-back-text";
       const keepTodoClass = element.tagName === "SPAN" && attribute.name === "class" &&
         /^(todo-mark|todo-done|todo-carry|todo-checkbox|checked|todo-back-link)( (todo-mark|todo-done|todo-carry|todo-checkbox|checked|todo-back-link))*$/.test(attribute.value);
-      if (!keepHref && !keepTodoId && !keepTodoCheck && !keepBackNote && !keepBackText && !keepTodoClass) element.removeAttribute(attribute.name);
+      const keepQuillClass = attribute.name === "class" && /(^|\s)ql-(indent-\d+|align-\w+|direction-\w+)(?=\s|$)/.test(attribute.value) &&
+        attribute.value.split(/\s+/).every((part) => !part || part.startsWith("ql-"));
+      const keepListStart = (element.tagName === "OL") && attribute.name === "start" && /^\d+$/.test(attribute.value);
+      if (!keepHref && !keepTodoId && !keepTodoCheck && !keepBackNote && !keepBackText && !keepTodoClass && !keepQuillClass && !keepListStart) element.removeAttribute(attribute.name);
     }
     if (element.tagName === "A") {
       element.setAttribute("rel", "noreferrer");

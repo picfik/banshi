@@ -2443,7 +2443,7 @@ function DailyDocumentPage({
   }
 
   function jumpToNote(todo: TemporaryTodo) {
-    const noteId = todo.originNoteId ?? todo.sourceNoteId;
+    const noteId = todo.originNoteId;
     const text = todo.originText ?? todo.sourceText ?? todo.title;
     if (!noteId) {
       setNotice("该待办没有来源笔记");
@@ -2523,7 +2523,7 @@ function DailyDocumentPage({
             {dayTodos.length === 0 && <p className="daily-todo-empty">当天暂无待办</p>}
             {dayTodos.map((todo) => {
               const text = todo.sourceText ?? todo.title;
-              const canJump = Boolean(todo.originNoteId ?? todo.sourceNoteId);
+              const canJump = Boolean(todo.originNoteId);
               return (
                 <p key={todo.id} className={`daily-todo-row${todo.isCompleted ? " done" : ""}`}>
                   <button

@@ -208,14 +208,14 @@ function ensureDocumentSections(content: string): string {
   return `${TODO_SECTION_TITLE}${todoBlocks.join("")}${NOTE_SECTION_TITLE}${noteBlocks.join("") || "<p><br></p>"}`;
 }
 
-function backToNoteLink(todo: TemporaryTodo, fallbackNoteId: string, fallbackText: string): string {
-  const originNoteId = todo.originNoteId ?? fallbackNoteId;
+function backToNoteLink(todo: TemporaryTodo, fallbackText: string): string {
+  if (!todo.originNoteId) return "";
   const originText = todo.originText ?? fallbackText;
-  if (!originNoteId) return "";
-  return ` <span class="todo-back-link" data-back-note="${escapeHtml(originNoteId)}" data-back-text="${escapeHtml(originText)}">回到笔记</span>`;
+  return ` <span class="todo-back-link" data-back-note="${escapeHtml(todo.originNoteId)}" data-back-text="${escapeHtml(originText)}">回到笔记</span>`;
 }
 
-function ensureTodoBackLink(content: string, todo: TemporaryTodo, note: Note, text: string): string {
+function ensureTodoBackLink(content: string, todo: TemporaryTodo, fallbackText: string): string {
+  if (!todo.originNoteId) return content;
   const marker = `data-todo-id="${todo.id}"`;
   const markerIndex = content.indexOf(marker);
   if (markerIndex < 0) return content;
@@ -226,10 +226,24 @@ function ensureTodoBackLink(content: string, todo: TemporaryTodo, note: Note, te
   if (block.includes("data-back-note=")) return content;
   const updatedBlock = block.replace(
     /(<span class="todo-mark[^"]*"[^>]*>[\s\S]*?<\/span>)/,
-    `$1${backToNoteLink(todo, note.id, text)}`
+    `$1${backToNoteLink(todo, fallbackText)}`
   );
   if (updatedBlock === block) return content;
   return `${content.slice(0, blockStart)}${updatedBlock}${content.slice(blockEnd + 4)}`;
+}
+
+function removeTodoBackLink(content: string, todoId: string): string {
+  const marker = `data-todo-id="${todoId}"`;
+  const markerIndex = content.indexOf(marker);
+  if (markerIndex < 0) return content;
+  const blockStart = content.lastIndexOf("<p", markerIndex);
+  const blockEnd = content.indexOf("</p>", markerIndex);
+  if (blockStart < 0 || blockEnd < 0) return content;
+  const block = content.slice(blockStart, blockEnd + 4);
+  if (!block.includes("data-back-note=")) return content;
+  const cleanedBlock = block.replace(/\s*<span class="todo-back-link"[^>]*>回到笔记<\/span>/g, "");
+  if (cleanedBlock === block) return content;
+  return `${content.slice(0, blockStart)}${cleanedBlock}${content.slice(blockEnd + 4)}`;
 }
 
 function syncDailyDocument(store: StoredData, date: string): { note: Note; created: boolean; changed: boolean } {
@@ -269,7 +283,7 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         : "";
       const noteIndex = note.content.indexOf(NOTE_SECTION_TITLE);
       const insertAt = noteIndex >= 0 ? noteIndex : note.content.length;
-      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}${backToNoteLink(todo, note.id, text)}</p>`;
+      const todoBlock = `<p>${checkSpan}<span class="todo-mark${todo.isCompleted ? " todo-done" : ""}" ${marker}>${escapeHtml(text)}</span>${carry}${backToNoteLink(todo, text)}</p>`;
       note.content = `${note.content.slice(0, insertAt)}${todoBlock}${note.content.slice(insertAt)}`;
       changed = true;
     } else {
@@ -294,10 +308,16 @@ function syncDailyDocument(store: StoredData, date: string): { note: Note; creat
         changed = true;
       }
     }
-    if (todo.originNoteId || todo.sourceText) {
-      const linked = ensureTodoBackLink(note.content, todo, note, text);
+    if (todo.originNoteId) {
+      const linked = ensureTodoBackLink(note.content, todo, text);
       if (linked !== note.content) {
         note.content = linked;
+        changed = true;
+      }
+    } else {
+      const cleaned = removeTodoBackLink(note.content, todo.id);
+      if (cleaned !== note.content) {
+        note.content = cleaned;
         changed = true;
       }
     }
@@ -1097,6 +1117,12 @@ async function handleApi(url: string, options: RequestInit): Promise<unknown> {
       title, dueDate, assignee, repeat,
       updatedAt: new Date().toISOString(),
     });
+    if (body.originNoteId !== undefined) {
+      todo.originNoteId = typeof body.originNoteId === "string" && body.originNoteId.trim() ? body.originNoteId : null;
+    }
+    if (body.originText !== undefined) {
+      todo.originText = typeof body.originText === "string" ? body.originText.slice(0, 2000) : null;
+    }
     let nextTodo: TemporaryTodo | null = null;
     const notesBefore = structuredClone(currentData().notes);
     const nextDateValue = becomingCompleted ? nextRepeatDate(dueDate, repeat) : null;
